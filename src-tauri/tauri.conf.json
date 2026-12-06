@@ -49,10 +49,17 @@
     "shortDescription": "LaTeX-typeset Markdown editor and reader",
     "longDescription": "Principia Notes is a Linux desktop workspace for authoring, reading, and printing Markdown monographs with KaTeX mathematical typesetting.",
     "linux": {
+      "appimage": {
+        "bundleMediaFramework": true
+      },
       "deb": {
         "depends": [
           "libwebkit2gtk-4.1-0",
-          "libgtk-3-0"
+          "libgtk-3-0",
+          "libgstreamer1.0-0",
+          "gstreamer1.0-plugins-base",
+          "gstreamer1.0-plugins-good",
+          "gstreamer1.0-plugins-bad"
         ]
       }
     }

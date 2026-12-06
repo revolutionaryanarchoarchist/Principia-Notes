@@ -974,7 +974,7 @@ export function compileLatexMarkdownPreSanitized(
       : '';
 
     if (isVideo) {
-      return `<figure class="latex-figure"><video src="${safeHref}" controls loop muted playsinline preload="metadata"></video>${safeCaption}</figure>\n`;
+      return `<figure class="latex-figure"><video src="${safeHref}" controls loop muted playsinline preload="none"></video>${safeCaption}</figure>\n`;
     }
     return `<figure class="latex-figure"><img src="${safeHref}" alt="${safeAlt}" loading="lazy" />${safeCaption}</figure>\n`;
   };
