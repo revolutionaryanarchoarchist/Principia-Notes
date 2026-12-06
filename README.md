@@ -103,8 +103,6 @@ It focuses strictly on local files: a top bar for opening/creating/saving files,
    sudo apt update
    sudo apt install -y \
      libwebkit2gtk-4.1-dev \
-     libgstreamer1.0-dev \
-     libgstreamer-plugins-base1.0-dev \
      gstreamer1.0-plugins-base \
      gstreamer1.0-plugins-good \
      gstreamer1.0-plugins-bad \
