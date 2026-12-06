@@ -1,0 +1,6 @@
+{
+  "name": "Principia Notes",
+  "description": "High-performance LaTeX-typeset Markdown editor and reader with KaTeX math rendering, theorem environments, and local file management.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

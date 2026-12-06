@@ -1,0 +1,814 @@
+@import "tailwindcss";
+@import "katex/dist/katex.min.css";
+
+@custom-variant dark (&:where(.dark, .dark *));
+
+@layer base {
+  :root {
+    --font-serif: "Crimson Pro", Georgia, "Times New Roman", serif;
+    --font-sans: "Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, sans-serif;
+    --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+  }
+
+  html {
+    font-family: var(--font-sans);
+    scroll-behavior: smooth;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    html {
+      scroll-behavior: auto;
+    }
+  }
+}
+
+.font-latex-serif {
+  font-family: var(--font-serif);
+}
+
+.font-latex-sans {
+  font-family: var(--font-sans);
+}
+
+.font-latex-mono {
+  font-family: var(--font-mono);
+}
+
+/* LaTeX Document Prose Styling */
+.latex-prose {
+  font-family: var(--font-serif);
+  font-size: 1.1875rem; /* ~19px, optimal for Crimson Pro academic reading */
+  line-height: 1.72;
+  color: #1c1917;
+  counter-reset: section subsection;
+}
+
+.dark .latex-prose {
+  color: #e7e3dc;
+}
+
+/* Chunked rendering optimization: skip layout/paint for offscreen blocks */
+.math-render-chunk {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 240px;
+}
+
+.math-render-chunk > p {
+  margin-top: 1.15em;
+  margin-bottom: 1.15em;
+  text-align: justify;
+  hyphens: auto;
+}
+
+.latex-prose > p,
+.latex-prose .math-render-chunk > p {
+  margin-top: 1.15em;
+  margin-bottom: 1.15em;
+  text-align: justify;
+  hyphens: auto;
+}
+
+@media (max-width: 640px) {
+  .latex-prose {
+    font-size: 1.09375rem;
+    line-height: 1.68;
+  }
+
+  .latex-prose > p,
+  .latex-prose .math-render-chunk > p {
+    text-align: left;
+    hyphens: none;
+  }
+}
+
+.latex-prose.drop-cap .math-render-chunk:first-child > p:first-of-type::first-letter,
+.latex-prose.drop-cap > p:first-of-type::first-letter {
+  font-family: var(--font-serif);
+  float: left;
+  font-size: 3.55rem;
+  line-height: 0.82;
+  padding-right: 0.55rem;
+  padding-top: 0.25rem;
+  font-weight: 600;
+  color: #1c1917;
+}
+
+.dark .latex-prose.drop-cap .math-render-chunk:first-child > p:first-of-type::first-letter,
+.dark .latex-prose.drop-cap > p:first-of-type::first-letter {
+  color: #f5f2eb;
+}
+
+/* Headings */
+.latex-prose h2 {
+  font-family: var(--font-serif);
+  font-size: 1.625rem;
+  font-weight: 600;
+  line-height: 1.28;
+  margin-top: 2.4rem;
+  margin-bottom: 0.9rem;
+  padding-bottom: 0.4rem;
+  border-bottom: 1px solid #e7e2d8;
+  color: #1c1917;
+  scroll-margin-top: 5.5rem;
+  text-wrap: balance;
+}
+
+.dark .latex-prose h2 {
+  color: #f5f2eb;
+  border-bottom-color: #2c2925;
+}
+
+.latex-prose h3 {
+  font-family: var(--font-serif);
+  font-size: 1.3125rem;
+  font-weight: 600;
+  line-height: 1.35;
+  margin-top: 1.85rem;
+  margin-bottom: 0.65rem;
+  color: #292524;
+  scroll-margin-top: 5.5rem;
+  text-wrap: balance;
+}
+
+.dark .latex-prose h3 {
+  color: #e7e3dc;
+}
+
+.latex-prose h4 {
+  font-family: var(--font-serif);
+  font-size: 1.125rem;
+  font-weight: 600;
+  font-style: italic;
+  margin-top: 1.4rem;
+  margin-bottom: 0.5rem;
+}
+
+.latex-prose a {
+  color: #1e3a8a;
+  text-decoration: underline;
+  text-decoration-thickness: 1px;
+  text-underline-offset: 3px;
+  transition: color 150ms ease;
+}
+
+.latex-prose a:hover {
+  color: #1d4ed8;
+}
+
+.dark .latex-prose a {
+  color: #93c5fd;
+}
+
+.dark .latex-prose a:hover {
+  color: #bfdbfe;
+}
+
+.latex-prose ul,
+.latex-prose ol {
+  margin: 1rem 0 1.25rem 1.5rem;
+  padding-left: 0.5rem;
+}
+
+.latex-prose ul {
+  list-style-type: disc;
+}
+
+.latex-prose ol {
+  list-style-type: decimal;
+}
+
+.latex-prose li {
+  margin-bottom: 0.45rem;
+  padding-left: 0.25rem;
+}
+
+.latex-prose blockquote {
+  margin: 1.75rem 0;
+  padding: 1rem 1.25rem;
+  border-top: 1px solid #d6cebe;
+  border-bottom: 1px solid #d6cebe;
+  font-style: italic;
+  color: #44403c;
+  background-color: rgba(244, 240, 232, 0.45);
+}
+
+.dark .latex-prose blockquote {
+  border-top-color: #36322c;
+  border-bottom-color: #36322c;
+  color: #c7c1b6;
+  background-color: rgba(34, 32, 29, 0.55);
+}
+
+.latex-prose hr {
+  margin: 2.5rem auto;
+  border: 0;
+  border-top: 1px solid #d6cebe;
+  width: 38%;
+}
+
+.dark .latex-prose hr {
+  border-top-color: #36322c;
+}
+
+/* Inline & Fenced Code */
+.latex-prose :not(pre) > code {
+  font-family: var(--font-mono);
+  font-size: 0.84em;
+  padding: 0.12em 0.35em;
+  border-radius: 3px;
+  background-color: #f2ede3;
+  border: 1px solid #e5dfd3;
+  color: #1c1917;
+}
+
+.dark .latex-prose :not(pre) > code {
+  background-color: #24211d;
+  border-color: #35312b;
+  color: #e7e3dc;
+}
+
+.latex-prose pre {
+  font-family: var(--font-mono);
+  font-size: 0.84rem;
+  line-height: 1.6;
+  margin: 1.5rem 0;
+  padding: 1rem 1.25rem;
+  overflow-x: auto;
+  background-color: #f4f0e8;
+  border: 1px solid #e2dccf;
+  border-radius: 4px;
+  color: #1c1917;
+}
+
+.dark .latex-prose pre {
+  background-color: #1c1a17;
+  border-color: #2f2b26;
+  color: #e7e3dc;
+}
+
+/* Tables (Booktabs LaTeX style: top rule, header rule, bottom rule, no vertical lines) */
+.latex-prose .table-wrap {
+  width: 100%;
+  overflow-x: auto;
+  margin: 1.75rem 0;
+}
+
+.latex-prose table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.96rem;
+  font-variant-numeric: tabular-nums;
+  border-top: 2px solid #1c1917;
+  border-bottom: 2px solid #1c1917;
+}
+
+.dark .latex-prose table {
+  border-top-color: #d6cebe;
+  border-bottom-color: #d6cebe;
+}
+
+.latex-prose thead tr {
+  border-bottom: 1px solid #57534e;
+}
+
+.dark .latex-prose thead tr {
+  border-bottom-color: #78716c;
+}
+
+.latex-prose th,
+.latex-prose td {
+  padding: 0.6rem 0.85rem;
+  text-align: left;
+}
+
+.latex-prose th {
+  font-weight: 600;
+}
+
+.latex-prose tbody tr {
+  border-bottom: 1px solid rgba(214, 206, 190, 0.45);
+}
+
+.dark .latex-prose tbody tr {
+  border-bottom-color: rgba(87, 83, 78, 0.35);
+}
+
+/* Display Equations */
+.eq-row {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.75rem;
+  margin: 1.55rem 0;
+  padding: 0.5rem 0.25rem;
+  scroll-margin-top: 5.5rem;
+}
+
+.eq-math {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow-x: auto;
+  overflow-y: hidden;
+  padding: 0.25rem 0;
+  text-align: center;
+}
+
+.eq-math .katex-display {
+  margin: 0 !important;
+}
+
+.eq-num {
+  flex: 0 0 auto;
+  font-family: var(--font-serif);
+  font-size: 1rem;
+  font-variant-numeric: tabular-nums;
+  color: #57534e;
+  user-select: none;
+}
+
+.dark .eq-num {
+  color: #a8a29e;
+}
+
+.eq-copy-btn {
+  position: absolute;
+  top: 0.25rem;
+  right: 0.25rem;
+  opacity: 0;
+  transition: opacity 150ms ease, background-color 150ms ease;
+  font-family: var(--font-sans);
+  font-size: 0.7rem;
+  padding: 0.15rem 0.45rem;
+  border-radius: 3px;
+  border: 1px solid #d6cebe;
+  background-color: #fbf9f5;
+  color: #44403c;
+  cursor: pointer;
+}
+
+.dark .eq-copy-btn {
+  border-color: #3a3630;
+  background-color: #1f1d1a;
+  color: #d6d3cd;
+}
+
+.eq-row:hover .eq-copy-btn,
+.eq-row:focus-within .eq-copy-btn {
+  opacity: 1;
+}
+
+@media (hover: none) {
+  .eq-copy-btn {
+    display: none;
+  }
+}
+
+.eq-ref {
+  font-variant-numeric: tabular-nums;
+  text-decoration: none !important;
+}
+
+.eq-ref:hover {
+  text-decoration: underline !important;
+}
+
+/* Theorem / Lemma / Definition / Proof Environments (AMS LaTeX style) */
+.latex-env {
+  margin: 1.6rem 0;
+  padding: 1rem 1.25rem;
+  border: 1px solid #e4dfd3;
+  background-color: #f6f2ea;
+  border-radius: 4px;
+}
+
+.dark .latex-env {
+  border-color: #2e2a24;
+  background-color: #1b1916;
+}
+
+.latex-env--italic .latex-env-body {
+  font-style: italic;
+}
+
+.latex-env-header {
+  font-weight: 700;
+  color: #1c1917;
+  margin-right: 0.35rem;
+}
+
+.dark .latex-env-header {
+  color: #f5f2eb;
+}
+
+.latex-env-title {
+  font-weight: 500;
+  font-style: normal;
+  color: #44403c;
+}
+
+.dark .latex-env-title {
+  color: #c7c1b6;
+}
+
+.latex-env-body > p:first-child {
+  display: inline;
+}
+
+.latex-env-body > p + p {
+  margin-top: 0.75rem;
+}
+
+.latex-proof {
+  margin: 1.35rem 0 1.75rem;
+}
+
+.latex-proof-label {
+  font-style: italic;
+  font-weight: 600;
+  margin-right: 0.45rem;
+}
+
+.latex-proof-body > p:first-child {
+  display: inline;
+}
+
+.latex-proof-body > p + p {
+  margin-top: 0.8rem;
+}
+
+.latex-qed {
+  display: inline-block;
+  float: right;
+  font-family: var(--font-serif);
+  font-size: 1rem;
+  line-height: 1.4;
+  color: #44403c;
+  margin-left: 0.5rem;
+}
+
+.dark .latex-qed {
+  color: #a8a29e;
+}
+
+.latex-proof::after {
+  content: "";
+  display: table;
+  clear: both;
+}
+
+/* Figures */
+.latex-figure {
+  margin: 2rem 0;
+  padding: 1.25rem;
+  border: 1px solid #e5dfd3;
+  background-color: #fdfcf9;
+  border-radius: 4px;
+  text-align: center;
+}
+
+.dark .latex-figure {
+  border-color: #2e2a24;
+  background-color: #191714;
+}
+
+.latex-figure svg,
+.latex-figure img,
+.latex-figure video {
+  max-width: 100%;
+  height: auto;
+  margin: 0 auto;
+  display: block;
+}
+
+.latex-figure figcaption {
+  margin-top: 0.85rem;
+  font-size: 0.9375rem;
+  line-height: 1.45;
+  color: #57534e;
+  text-align: left;
+}
+
+.dark .latex-figure figcaption {
+  color: #a8a29e;
+}
+
+/* Footnotes */
+.footnote-ref {
+  font-family: var(--font-sans);
+  font-size: 0.72em;
+  vertical-align: super;
+  line-height: 0;
+  margin-left: 1px;
+  text-decoration: none !important;
+  font-variant-numeric: tabular-nums;
+}
+
+.latex-footnotes {
+  margin-top: 3rem;
+  padding-top: 1.5rem;
+  border-top: 1px solid #d6cebe;
+  font-size: 0.95rem;
+  line-height: 1.6;
+  color: #44403c;
+}
+
+.dark .latex-footnotes {
+  border-top-color: #322e28;
+  color: #c7c1b6;
+}
+
+.latex-footnotes h2 {
+  font-size: 1.15rem;
+  border-bottom: none;
+  margin-top: 0;
+  margin-bottom: 0.75rem;
+  padding-bottom: 0;
+}
+
+.latex-footnotes ol {
+  margin: 0 0 0 1.25rem;
+  padding: 0;
+}
+
+.latex-footnotes li {
+  margin-bottom: 0.55rem;
+  scroll-margin-top: 5.5rem;
+}
+
+/* Screen defaults for print pagination wrapper */
+.print-layout-table,
+.print-layout-tbody,
+.print-layout-tr,
+.print-layout-td,
+.print-article-sheet {
+  display: block;
+}
+
+.print-layout-thead,
+.print-layout-tfoot {
+  display: none;
+}
+
+/* Print / Save as PDF Mode */
+@media print {
+  @page {
+    size: auto;
+    margin: 0;
+  }
+
+  html,
+  body {
+    background: #ffffff !important;
+    color: #000000 !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+  }
+
+  .math-render-chunk {
+    content-visibility: visible !important;
+    contain-intrinsic-size: auto !important;
+  }
+
+  aside,
+  .no-print,
+  .eq-copy-btn {
+    display: none !important;
+  }
+
+  main {
+    max-width: 100% !important;
+    padding: 0 !important;
+    margin: 0 !important;
+  }
+
+  main:not(:has(.print-layout-table)) {
+    padding: 20mm 22mm !important;
+  }
+
+  .print-layout-table {
+    display: table !important;
+    width: 100% !important;
+    border-collapse: separate !important;
+    border-spacing: 0 !important;
+    border: 0 !important;
+    background: transparent !important;
+    break-inside: auto !important;
+    page-break-inside: auto !important;
+  }
+
+  .print-layout-thead {
+    display: table-header-group !important;
+  }
+
+  .print-layout-tfoot {
+    display: table-footer-group !important;
+  }
+
+  .print-layout-tbody {
+    display: table-row-group !important;
+    break-inside: auto !important;
+    page-break-inside: auto !important;
+  }
+
+  .print-layout-tr {
+    display: table-row !important;
+    break-inside: auto !important;
+    page-break-inside: auto !important;
+  }
+
+  .print-layout-td-spacer {
+    display: table-cell !important;
+    padding: 0 !important;
+    border: 0 !important;
+  }
+
+  .print-page-spacer-top {
+    height: 20mm;
+  }
+
+  .print-page-spacer-bottom {
+    height: 20mm;
+  }
+
+  .print-layout-td {
+    display: table-cell !important;
+    padding: 0 22mm !important;
+    border: 0 !important;
+    vertical-align: top !important;
+    break-inside: auto !important;
+    page-break-inside: auto !important;
+  }
+
+  .print-article-sheet {
+    display: block !important;
+    max-width: 158mm;
+    margin: 0 auto;
+    break-inside: auto !important;
+  }
+
+  .latex-prose,
+  .dark .latex-prose {
+    font-size: 10.75pt;
+    line-height: 1.56;
+    color: #000000 !important;
+  }
+
+  .latex-prose > p,
+  .latex-prose .math-render-chunk > p {
+    text-align: justify;
+    hyphens: auto;
+    orphans: 3;
+    widows: 3;
+  }
+
+  .latex-prose.drop-cap .math-render-chunk:first-child > p:first-of-type::first-letter,
+  .latex-prose.drop-cap > p:first-of-type::first-letter,
+  .dark .latex-prose.drop-cap .math-render-chunk:first-child > p:first-of-type::first-letter,
+  .dark .latex-prose.drop-cap > p:first-of-type::first-letter {
+    color: #000000 !important;
+  }
+
+  .latex-prose h2,
+  .dark .latex-prose h2 {
+    font-size: 14pt;
+    margin-top: 1.8rem;
+    margin-bottom: 0.65rem;
+    color: #000000 !important;
+    border-bottom-color: #b8b2a6 !important;
+    break-after: avoid;
+    page-break-after: avoid;
+  }
+
+  .latex-prose h3,
+  .dark .latex-prose h3 {
+    font-size: 11.75pt;
+    margin-top: 1.35rem;
+    margin-bottom: 0.5rem;
+    color: #000000 !important;
+    break-after: avoid;
+    page-break-after: avoid;
+  }
+
+  .latex-prose h4 {
+    font-size: 10.75pt;
+    color: #000000 !important;
+    break-after: avoid;
+    page-break-after: avoid;
+  }
+
+  .latex-prose a,
+  .dark .latex-prose a {
+    color: #000000 !important;
+    text-decoration: none !important;
+  }
+
+  .eq-row {
+    margin: 1.15rem 0;
+    padding: 0.25rem 0;
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+
+  .eq-math {
+    overflow: visible !important;
+  }
+
+  .eq-num,
+  .dark .eq-num {
+    color: #1c1917 !important;
+  }
+
+  .latex-env,
+  .dark .latex-env {
+    break-inside: avoid;
+    page-break-inside: avoid;
+    background: #fafafa !important;
+    border-color: #c8c4bc !important;
+    color: #000000 !important;
+  }
+
+  .latex-env-header,
+  .dark .latex-env-header,
+  .latex-env-title,
+  .dark .latex-env-title {
+    color: #000000 !important;
+  }
+
+  .latex-proof-label,
+  .latex-qed,
+  .dark .latex-qed {
+    color: #000000 !important;
+  }
+
+  .latex-figure,
+  .dark .latex-figure {
+    break-inside: avoid;
+    page-break-inside: avoid;
+    background: #ffffff !important;
+    border-color: #c8c4bc !important;
+  }
+
+  .latex-figure figcaption,
+  .dark .latex-figure figcaption {
+    color: #333333 !important;
+  }
+
+  .latex-prose blockquote,
+  .dark .latex-prose blockquote {
+    break-inside: avoid;
+    page-break-inside: avoid;
+    background: #fafafa !important;
+    border-color: #999999 !important;
+    color: #1c1917 !important;
+  }
+
+  .latex-prose :not(pre) > code,
+  .dark .latex-prose :not(pre) > code {
+    background: #f4f4f4 !important;
+    border-color: #d4d4d4 !important;
+    color: #000000 !important;
+  }
+
+  .latex-prose pre,
+  .dark .latex-prose pre {
+    background: #f7f7f7 !important;
+    border-color: #cccccc !important;
+    color: #000000 !important;
+    white-space: pre-wrap !important;
+    word-break: break-word !important;
+    overflow: visible !important;
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+
+  .latex-prose .table-wrap {
+    overflow: visible !important;
+  }
+
+  .latex-prose table,
+  .dark .latex-prose table {
+    border-top-color: #000000 !important;
+    border-bottom-color: #000000 !important;
+    color: #000000 !important;
+  }
+
+  .latex-prose thead tr,
+  .dark .latex-prose thead tr {
+    border-bottom-color: #000000 !important;
+  }
+
+  .latex-prose tr {
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+
+  .latex-footnotes,
+  .dark .latex-footnotes {
+    border-top-color: #888888 !important;
+    color: #1c1917 !important;
+    font-size: 9.25pt;
+  }
+}
