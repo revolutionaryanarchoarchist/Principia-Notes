@@ -206,6 +206,21 @@ The workflow verifies TypeScript (`npm run lint`) and the Vite build (`npm run b
 
 ---
 
+## Encrypted Sync & Collaboration (Cloudflare Worker)
+
+Principia Notes supports zero-knowledge real-time collaboration using your own Cloudflare Worker (`cloudflare-worker/`):
+
+1. Deploy the included Worker (compatible with Cloudflare's free tier SQLite-backed Durable Objects):
+   ```bash
+   cd cloudflare-worker
+   npx wrangler deploy
+   ```
+2. In Principia Notes, click **Share & Sync**, paste your deployed `https://...workers.dev` URL, and click **Encrypt & Create Share Link**.
+3. The document is encrypted in your browser/app with **AES-256-GCM** using a random 256-bit key stored strictly inside the link's `#collab=...` URL fragment. The Worker only stores and relays encrypted ciphertext.
+4. Anyone opening that link (or pasting it via **Open Shared Link…**) decrypts the document locally and edits live in real time over WebSockets.
+
+---
+
 ## License
 
 This project is licensed under the **GNU General Public License v2.0** (`GPL-2.0`). See [`LICENSE`](./LICENSE) for the full license text.

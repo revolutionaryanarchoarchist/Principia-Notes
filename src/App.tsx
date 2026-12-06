@@ -5,12 +5,15 @@ import {
   FileText,
   Film,
   FolderOpen,
+  Link2,
   PanelLeftClose,
   PanelLeftOpen,
   Pencil,
   Printer,
+  Radio,
   Save,
   Settings,
+  Share2,
   X,
 } from 'lucide-react';
 import {
@@ -22,10 +25,24 @@ import {
   useRef,
   useState,
 } from 'react';
+import { ActiveCollabView, CollabModal } from './components/CollabModal';
 import { DocumentLoadingScreen, DocumentLoadingState } from './components/DocumentLoadingScreen';
 import { FilesSidebar, SidebarDocSummary } from './components/FilesSidebar';
 import { MathContent } from './components/MathContent';
 import { DEFAULT_SETTINGS, DesktopSettings, SettingsMenu } from './components/SettingsMenu';
+import {
+  CollabSessionClient,
+  fetchEncryptedSnapshot,
+  mergeConcurrentText,
+  uploadEncryptedSnapshot,
+} from './lib/collabClient';
+import {
+  buildCollabShareLink,
+  generateCollabKeyBase64Url,
+  generateRoomId,
+  normalizeWorkerUrl,
+  parseCollabShareInput,
+} from './lib/collabCrypto';
 import { DocumentCompilerClient } from './lib/compilerClient';
 import {
   isDesktopTauri,
@@ -64,8 +81,30 @@ function generateId(): string {
 
 const RECENT_FILES_KEY = 'principia-desktop-recent-v1';
 const SETTINGS_KEY = 'principia-desktop-settings-v1';
+const COLLAB_WORKER_URL_KEY = 'principia-collab-worker-url-v1';
+const COLLAB_DISPLAY_NAME_KEY = 'principia-collab-display-name-v1';
+const COLLAB_WEB_ORIGIN_KEY = 'principia-collab-web-origin-v1';
 const MAX_MEDIA_BYTES = 8 * 1024 * 1024;
 const MIN_LOADING_SCREEN_MS = 10_000;
+
+function readStorageString(key: string, fallback: string): string {
+  if (typeof window === 'undefined') return fallback;
+  try {
+    const val = window.localStorage.getItem(key);
+    return typeof val === 'string' ? val : fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+function writeStorageString(key: string, value: string): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(key, value);
+  } catch {
+    // ignore storage quota errors
+  }
+}
 
 const MIME_TO_EXT: Record<string, string> = {
   'image/gif': 'gif',
@@ -106,6 +145,7 @@ interface WorkspaceDoc {
   name: string;
   path?: string;
   browserHandle?: FileSystemFileHandle;
+  collabRoomId?: string;
   content: string;
   savedContent: string;
   diskMediaPreviews: MediaPreviewMap;
@@ -307,6 +347,20 @@ export default function DesktopApp() {
   const [isDraggingMedia, setIsDraggingMedia] = useState<boolean>(false);
   const [loadingDoc, setLoadingDoc] = useState<DocumentLoadingState | null>(null);
 
+  // Encrypted Cloudflare Worker Collaboration State
+  const [collabModalOpen, setCollabModalOpen] = useState<boolean>(false);
+  const [collabInitialTab, setCollabInitialTab] = useState<'share' | 'join'>('share');
+  const [workerUrl, setWorkerUrl] = useState<string>(() =>
+    readStorageString(COLLAB_WORKER_URL_KEY, '')
+  );
+  const [collabDisplayName, setCollabDisplayName] = useState<string>(() =>
+    readStorageString(COLLAB_DISPLAY_NAME_KEY, settings.defaultAuthor || 'Collaborator')
+  );
+  const [webShareOrigin, setWebShareOrigin] = useState<string>(() =>
+    readStorageString(COLLAB_WEB_ORIGIN_KEY, '')
+  );
+  const [activeCollabView, setActiveCollabView] = useState<ActiveCollabView | null>(null);
+
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const previewScrollRef = useRef<HTMLElement>(null);
   const mediaInputRef = useRef<HTMLInputElement>(null);
@@ -327,6 +381,13 @@ export default function DesktopApp() {
   const loadingHoldActiveRef = useRef<boolean>(false);
   const fullCompileDoneRef = useRef<boolean>(false);
   const loadingSessionRef = useRef<number>(0);
+  const collabSessionRef = useRef<{
+    docId: string;
+    client: CollabSessionClient;
+    shareUrl: string;
+  } | null>(null);
+  const collabBaseContentRef = useRef<string>('');
+  const lastHandledCollabHashRef = useRef<string>('');
 
   useEffect(() => {
     const root = document.documentElement;
@@ -338,11 +399,26 @@ export default function DesktopApp() {
     }
   }, [settings]);
 
-  // Cleanup compiler worker, abort pending media loads, and revoke blob URLs on unmount
+  useEffect(() => {
+    writeStorageString(COLLAB_WORKER_URL_KEY, workerUrl);
+  }, [workerUrl]);
+
+  useEffect(() => {
+    writeStorageString(COLLAB_DISPLAY_NAME_KEY, collabDisplayName);
+    collabSessionRef.current?.client.setDisplayName(collabDisplayName);
+  }, [collabDisplayName]);
+
+  useEffect(() => {
+    writeStorageString(COLLAB_WEB_ORIGIN_KEY, webShareOrigin);
+  }, [webShareOrigin]);
+
+  // Cleanup compiler worker, collab socket, abort pending media loads, and revoke blob URLs on unmount
   useEffect(() => {
     compilerClientRef.current = new DocumentCompilerClient();
     const abortMap = mediaAbortMapRef.current;
     return () => {
+      collabSessionRef.current?.client.dispose();
+      collabSessionRef.current = null;
       compilerClientRef.current?.dispose();
       compilerClientRef.current = null;
       for (const ctrl of abortMap.values()) {
@@ -788,37 +864,369 @@ export default function DesktopApp() {
     });
   }, [settings.defaultAuthor]);
 
-  const handleCloseDoc = useCallback((docId: string) => {
-    const ctrl = mediaAbortMapRef.current.get(docId);
-    if (ctrl) {
-      ctrl.abort();
-      mediaAbortMapRef.current.delete(docId);
+  const stopCollabSession = useCallback(() => {
+    if (collabSessionRef.current) {
+      collabSessionRef.current.client.dispose();
+      collabSessionRef.current = null;
     }
-
-    const target = docsRef.current.find((d) => d.id === docId);
-    if (target) {
-      revokeDocObjectUrls(target);
-    }
-
-    setDocs((prev) => {
-      const remaining = prev.filter((d) => d.id !== docId);
-      setActiveDocId((currActive) =>
-        currActive === docId
-          ? remaining.length > 0
-            ? remaining[remaining.length - 1].id
-            : null
-          : currActive
-      );
-      return remaining;
-    });
+    collabBaseContentRef.current = '';
+    setActiveCollabView(null);
   }, []);
+
+  const attachCollabSession = useCallback(
+    (opts: {
+      docId: string;
+      docName: string;
+      workerUrl: string;
+      roomId: string;
+      keyB64: string;
+      shareUrl: string;
+      initialVersion: number;
+      initialContent: string;
+      existingClient?: CollabSessionClient;
+    }) => {
+      if (collabSessionRef.current) {
+        collabSessionRef.current.client.dispose();
+        collabSessionRef.current = null;
+      }
+
+      collabBaseContentRef.current = opts.initialContent;
+
+      const client =
+        opts.existingClient ||
+        new CollabSessionClient({
+          workerUrl: opts.workerUrl,
+          roomId: opts.roomId,
+          keyB64: opts.keyB64,
+          displayName: collabDisplayName,
+          initialVersion: opts.initialVersion,
+          callbacks: {
+            onStatusChange: (status) => {
+              setActiveCollabView((prev) =>
+                prev && prev.docId === opts.docId ? { ...prev, status } : prev
+              );
+            },
+            onPeersChange: (peerCount, peers) => {
+              setActiveCollabView((prev) =>
+                prev && prev.docId === opts.docId ? { ...prev, peerCount, peers } : prev
+              );
+            },
+            onRemoteDocument: (payload) => {
+              const target = docsRef.current.find((d) => d.id === opts.docId);
+              if (!target) return;
+
+              const isCurrentlyActive = activeDocIdRef.current === opts.docId;
+              const textarea = isCurrentlyActive ? textareaRef.current : null;
+              const selStart = textarea ? textarea.selectionStart : 0;
+              const selEnd = textarea ? textarea.selectionEnd : 0;
+
+              const merged = mergeConcurrentText(
+                collabBaseContentRef.current,
+                target.content,
+                payload.content,
+                selStart,
+                selEnd
+              );
+
+              collabBaseContentRef.current = merged.text;
+
+              setDocs((prev) =>
+                prev.map((d) =>
+                  d.id === opts.docId ? { ...d, content: merged.text } : d
+                )
+              );
+
+              if (textarea && document.activeElement === textarea) {
+                window.requestAnimationFrame(() => {
+                  textarea.setSelectionRange(merged.cursorStart, merged.cursorEnd);
+                });
+              }
+
+              if (merged.text !== payload.content) {
+                collabSessionRef.current?.client.queueUpdate(target.name, merged.text);
+              }
+            },
+          },
+        });
+
+      collabSessionRef.current = {
+        docId: opts.docId,
+        client,
+        shareUrl: opts.shareUrl,
+      };
+
+      setActiveCollabView({
+        docId: opts.docId,
+        docName: opts.docName,
+        workerUrl: opts.workerUrl,
+        roomId: opts.roomId,
+        shareUrl: opts.shareUrl,
+        status: 'connecting',
+        peerCount: 1,
+        peers: [],
+      });
+
+      void client.connect();
+    },
+    [collabDisplayName]
+  );
+
+  const handleStartSharing = useCallback(async () => {
+    if (!activeDoc) {
+      throw new Error('Open or create a document first.');
+    }
+    const normalizedWorker = normalizeWorkerUrl(workerUrl);
+    const roomId = generateRoomId();
+    const keyB64 = generateCollabKeyBase64Url();
+    const shareUrl = buildCollabShareLink({
+      appOriginOverride: webShareOrigin,
+      workerUrl: normalizedWorker,
+      roomId,
+      keyB64,
+      docName: activeDoc.name,
+    });
+
+    const docId = activeDoc.id;
+    const docName = activeDoc.name;
+    const initialContent = activeDoc.content;
+
+    let createdClient: CollabSessionClient | null = null;
+    createdClient = new CollabSessionClient({
+      workerUrl: normalizedWorker,
+      roomId,
+      keyB64,
+      displayName: collabDisplayName,
+      initialVersion: 0,
+      callbacks: {
+        onStatusChange: (status) => {
+          setActiveCollabView((prev) =>
+            prev && prev.docId === docId ? { ...prev, status } : prev
+          );
+        },
+        onPeersChange: (peerCount, peers) => {
+          setActiveCollabView((prev) =>
+            prev && prev.docId === docId ? { ...prev, peerCount, peers } : prev
+          );
+        },
+        onRemoteDocument: (payload) => {
+          const target = docsRef.current.find((d) => d.id === docId);
+          if (!target) return;
+
+          const isCurrentlyActive = activeDocIdRef.current === docId;
+          const textarea = isCurrentlyActive ? textareaRef.current : null;
+          const selStart = textarea ? textarea.selectionStart : 0;
+          const selEnd = textarea ? textarea.selectionEnd : 0;
+
+          const merged = mergeConcurrentText(
+            collabBaseContentRef.current,
+            target.content,
+            payload.content,
+            selStart,
+            selEnd
+          );
+
+          collabBaseContentRef.current = merged.text;
+          setDocs((prev) =>
+            prev.map((d) => (d.id === docId ? { ...d, content: merged.text } : d))
+          );
+
+          if (textarea && document.activeElement === textarea) {
+            window.requestAnimationFrame(() => {
+              textarea.setSelectionRange(merged.cursorStart, merged.cursorEnd);
+            });
+          }
+
+          if (merged.text !== payload.content) {
+            createdClient?.queueUpdate(target.name, merged.text);
+          }
+        },
+      },
+    });
+
+    const uploaded = await uploadEncryptedSnapshot({
+      workerUrl: normalizedWorker,
+      roomId,
+      keyB64,
+      senderId: createdClient.clientId,
+      name: docName,
+      content: initialContent,
+    });
+
+    setDocs((prev) =>
+      prev.map((d) => (d.id === docId ? { ...d, collabRoomId: roomId } : d))
+    );
+
+    attachCollabSession({
+      docId,
+      docName,
+      workerUrl: normalizedWorker,
+      roomId,
+      keyB64,
+      shareUrl,
+      initialVersion: uploaded.version,
+      initialContent,
+      existingClient: createdClient,
+    });
+
+    setStatusNotice({
+      kind: 'success',
+      text: 'Document encrypted and live collaboration enabled. Copy the link to invite collaborators.',
+    });
+  }, [activeDoc, attachCollabSession, collabDisplayName, webShareOrigin, workerUrl]);
+
+  const handleJoinCollabLink = useCallback(
+    async (rawLink: string) => {
+      const payload = parseCollabShareInput(rawLink);
+      setWorkerUrl(payload.w);
+
+      const existing = docsRef.current.find((d) => d.collabRoomId === payload.r);
+      if (existing && collabSessionRef.current?.docId === existing.id) {
+        setActiveDocId(existing.id);
+        setEditorOpen(true);
+        return;
+      }
+
+      beginDocumentLoading(payload.n || 'Shared Document', 'Fetching & decrypting from Worker…');
+      try {
+        const snapshot = await fetchEncryptedSnapshot({
+          workerUrl: payload.w,
+          roomId: payload.r,
+          keyB64: payload.k,
+        });
+
+        const docId = existing ? existing.id : generateId();
+        if (existing) {
+          setDocs((prev) =>
+            prev.map((d) =>
+              d.id === docId
+                ? {
+                    ...d,
+                    name: snapshot.name,
+                    content: snapshot.content,
+                    savedContent: snapshot.content,
+                    collabRoomId: payload.r,
+                  }
+                : d
+            )
+          );
+        } else {
+          setDocs((prev) => [
+            ...prev,
+            {
+              id: docId,
+              name: snapshot.name,
+              collabRoomId: payload.r,
+              content: snapshot.content,
+              savedContent: snapshot.content,
+              diskMediaPreviews: {},
+              pendingMedia: [],
+            },
+          ]);
+        }
+
+        const shareUrl = buildCollabShareLink({
+          appOriginOverride: webShareOrigin,
+          workerUrl: payload.w,
+          roomId: payload.r,
+          keyB64: payload.k,
+          docName: snapshot.name,
+        });
+
+        setActiveDocId(docId);
+        setEditorOpen(true);
+        setStatusNotice({
+          kind: 'success',
+          text: `Decrypted "${snapshot.name}". Live two-way editing is active.`,
+        });
+
+        attachCollabSession({
+          docId,
+          docName: snapshot.name,
+          workerUrl: payload.w,
+          roomId: payload.r,
+          keyB64: payload.k,
+          shareUrl,
+          initialVersion: snapshot.version,
+          initialContent: snapshot.content,
+        });
+      } catch (err) {
+        cancelDocumentLoading();
+        throw err;
+      }
+    },
+    [attachCollabSession, beginDocumentLoading, cancelDocumentLoading, webShareOrigin]
+  );
+
+  // Auto-open shared document when launched with #collab=... in URL hash
+  useEffect(() => {
+    const checkHash = () => {
+      const hash = window.location.hash || '';
+      if (!hash.includes('#collab=')) return;
+      if (lastHandledCollabHashRef.current === hash) return;
+      lastHandledCollabHashRef.current = hash;
+
+      void handleJoinCollabLink(hash).catch((err) => {
+        setStatusNotice({
+          kind: 'error',
+          text: err instanceof Error ? err.message : 'Unable to open shared collaboration link.',
+        });
+      });
+    };
+
+    checkHash();
+    window.addEventListener('hashchange', checkHash);
+    return () => window.removeEventListener('hashchange', checkHash);
+  }, [handleJoinCollabLink]);
+
+  const handleCloseDoc = useCallback(
+    (docId: string) => {
+      if (collabSessionRef.current?.docId === docId) {
+        stopCollabSession();
+      }
+
+      const ctrl = mediaAbortMapRef.current.get(docId);
+      if (ctrl) {
+        ctrl.abort();
+        mediaAbortMapRef.current.delete(docId);
+      }
+
+      const target = docsRef.current.find((d) => d.id === docId);
+      if (target) {
+        revokeDocObjectUrls(target);
+      }
+
+      setDocs((prev) => {
+        const remaining = prev.filter((d) => d.id !== docId);
+        setActiveDocId((currActive) =>
+          currActive === docId
+            ? remaining.length > 0
+              ? remaining[remaining.length - 1].id
+              : null
+            : currActive
+        );
+        return remaining;
+      });
+    },
+    [stopCollabSession]
+  );
 
   const updateActiveContent = useCallback(
     (updater: (prev: string) => string) => {
       if (!activeDocId) return;
+      const target = docsRef.current.find((d) => d.id === activeDocId);
+      if (!target) return;
+
+      const nextContent = updater(target.content);
+      if (nextContent === target.content) return;
+
       setDocs((prev) =>
-        prev.map((d) => (d.id === activeDocId ? { ...d, content: updater(d.content) } : d))
+        prev.map((d) => (d.id === activeDocId ? { ...d, content: nextContent } : d))
       );
+
+      if (collabSessionRef.current?.docId === activeDocId) {
+        collabBaseContentRef.current = nextContent;
+        collabSessionRef.current.client.queueUpdate(target.name, nextContent);
+      }
     },
     [activeDocId]
   );
@@ -1320,6 +1728,34 @@ export default function DesktopApp() {
               </>
             )}
 
+            <button
+              type="button"
+              onClick={() => {
+                setCollabInitialTab(activeDoc ? 'share' : 'join');
+                setCollabModalOpen(true);
+              }}
+              title="Encrypted collaboration & live sync via Cloudflare Worker"
+              className={`inline-flex h-8 items-center gap-1.5 rounded border px-2.5 text-xs font-medium transition-colors ${
+                activeCollabView && activeCollabView.docId === activeDoc?.id
+                  ? 'border-[#15803D]/40 bg-[#F0FDF4] text-[#14532D] hover:bg-[#DCFCE7] dark:border-[#4ADE80]/40 dark:bg-[#13261A] dark:text-[#86EFAC] dark:hover:bg-[#193322]'
+                  : 'border-[#D6CEBE] bg-[#FBF9F5] text-[#1C1917] hover:bg-[#EFEAE0] dark:border-[#36322C] dark:bg-[#141311] dark:text-[#EAE6DF] dark:hover:bg-[#26231F]'
+              }`}
+            >
+              {activeCollabView && activeCollabView.docId === activeDoc?.id ? (
+                <>
+                  <Radio className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>Live · {activeCollabView.peerCount}</span>
+                </>
+              ) : (
+                <>
+                  <Share2 className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span className="hidden sm:inline">
+                    {activeDoc ? 'Share & Sync' : 'Join Link'}
+                  </span>
+                </>
+              )}
+            </button>
+
             {/* Settings Menu */}
             <div ref={settingsMenuRef} className="relative">
               <button
@@ -1403,6 +1839,18 @@ export default function DesktopApp() {
               >
                 <Eye className="h-4 w-4" aria-hidden="true" />
                 <span>Open View-Only…</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setCollabInitialTab('join');
+                  setCollabModalOpen(true);
+                }}
+                className="inline-flex items-center gap-2 rounded-md border border-[#D6CEBE] bg-[#FBF9F5] px-4 py-2.5 text-sm font-medium text-[#292524] transition-colors hover:bg-[#EFEAE0] dark:border-[#36322C] dark:bg-[#1B1916] dark:text-[#EAE6DF] dark:hover:bg-[#26231F]"
+              >
+                <Link2 className="h-4 w-4" aria-hidden="true" />
+                <span>Open Shared Link…</span>
               </button>
             </div>
 
@@ -1622,6 +2070,13 @@ export default function DesktopApp() {
                     ref={textareaRef}
                     value={activeDoc.content}
                     onChange={(e) => updateActiveContent(() => e.target.value)}
+                    onSelect={(e) => {
+                      const session = collabSessionRef.current;
+                      if (!session || session.docId !== activeDoc.id) return;
+                      const pos = e.currentTarget.selectionStart;
+                      const line = e.currentTarget.value.slice(0, pos).split('\n').length;
+                      void session.client.sendPresence(line);
+                    }}
                     onPaste={handleEditorPaste}
                     spellCheck={false}
                     aria-label="Markdown and LaTeX source editor"
@@ -1839,6 +2294,28 @@ export default function DesktopApp() {
           </div>
         </main>
       )}
+
+      <CollabModal
+        open={collabModalOpen}
+        initialTab={collabInitialTab}
+        hasActiveDoc={Boolean(activeDoc)}
+        activeDocName={activeDoc?.name}
+        activeCollab={
+          activeCollabView && activeDoc && activeCollabView.docId === activeDoc.id
+            ? activeCollabView
+            : null
+        }
+        workerUrl={workerUrl}
+        setWorkerUrl={setWorkerUrl}
+        displayName={collabDisplayName}
+        setDisplayName={setCollabDisplayName}
+        webShareOrigin={webShareOrigin}
+        setWebShareOrigin={setWebShareOrigin}
+        onStartSharing={handleStartSharing}
+        onStopSharing={stopCollabSession}
+        onJoinLink={handleJoinCollabLink}
+        onClose={() => setCollabModalOpen(false)}
+      />
     </div>
   );
 }
