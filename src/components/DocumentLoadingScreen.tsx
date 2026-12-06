@@ -9,20 +9,27 @@ export interface DocumentLoadingState {
 interface DocumentLoadingScreenProps {
   loading: DocumentLoadingState;
   compact?: boolean;
+  fullscreen?: boolean;
 }
 
 export function DocumentLoadingScreen({
   loading,
   compact = false,
+  fullscreen = false,
 }: DocumentLoadingScreenProps) {
   const clampedPercent = Math.max(4, Math.min(100, Math.round(loading.percent)));
 
-  return (
+  const card = (
     <div
       role="status"
       aria-live="polite"
+      aria-busy={clampedPercent < 100}
       className={`flex w-full flex-col items-center justify-center rounded-md border border-[#D6CEBE] bg-[#F7F4EE] px-6 text-center dark:border-[#2E2A24] dark:bg-[#181613] ${
-        compact ? 'min-h-[420px] py-12' : 'min-h-[460px] py-16'
+        fullscreen
+          ? 'max-w-lg py-14 shadow-sm'
+          : compact
+            ? 'min-h-[420px] py-12'
+            : 'min-h-[460px] py-16'
       }`}
     >
       <div className="flex h-12 w-12 items-center justify-center rounded-full border border-[#D6CEBE] bg-[#FBF9F5] text-[#1E3A8A] dark:border-[#36322C] dark:bg-[#141311] dark:text-[#93C5FD]">
@@ -59,6 +66,27 @@ export function DocumentLoadingScreen({
           {clampedPercent}%
         </p>
       </div>
+
+      {fullscreen && (
+        <p className="mt-4 text-xs text-[#78716C] dark:text-[#8C857B]">
+          Preparing full document layout before opening…
+        </p>
+      )}
     </div>
   );
+
+  if (fullscreen) {
+    return (
+      <div
+        aria-modal="true"
+        role="dialog"
+        aria-label={`Loading ${loading.title}`}
+        className="no-print fixed inset-0 z-50 flex items-center justify-center overflow-hidden overscroll-none touch-none select-none bg-[#FBF9F5] px-4 dark:bg-[#141311]"
+      >
+        {card}
+      </div>
+    );
+  }
+
+  return card;
 }

@@ -65,6 +65,7 @@ function generateId(): string {
 const RECENT_FILES_KEY = 'principia-desktop-recent-v1';
 const SETTINGS_KEY = 'principia-desktop-settings-v1';
 const MAX_MEDIA_BYTES = 8 * 1024 * 1024;
+const MIN_LOADING_SCREEN_MS = 10_000;
 
 const MIME_TO_EXT: Record<string, string> = {
   'image/gif': 'gif',
@@ -316,9 +317,16 @@ export default function DesktopApp() {
 
   const compilerClientRef = useRef<DocumentCompilerClient | null>(null);
   const lastCompiledDocIdRef = useRef<string | null>(null);
+  const compiledDocIdRef = useRef<string | null>(null);
+  const activeDocIdRef = useRef<string | null>(activeDocId);
+  activeDocIdRef.current = activeDocId;
   const mediaAbortMapRef = useRef<Map<string, AbortController>>(new Map());
   const windowDragDepthRef = useRef<number>(0);
   const editorDragDepthRef = useRef<number>(0);
+  const loadingStartAtRef = useRef<number>(0);
+  const loadingHoldActiveRef = useRef<boolean>(false);
+  const fullCompileDoneRef = useRef<boolean>(false);
+  const loadingSessionRef = useRef<number>(0);
 
   useEffect(() => {
     const root = document.documentElement;
@@ -391,6 +399,134 @@ export default function DesktopApp() {
     () => (compiledState && activeDoc && compiledState.docId === activeDoc.id ? compiledState.post : null),
     [compiledState, activeDoc]
   );
+  compiledDocIdRef.current = compiledState?.docId ?? null;
+
+  const beginDocumentLoading = useCallback(
+    (title: string, stage = 'Reading file from disk…') => {
+      loadingSessionRef.current += 1;
+      loadingStartAtRef.current = Date.now();
+      loadingHoldActiveRef.current = true;
+      fullCompileDoneRef.current = false;
+      setLoadingDoc({
+        title,
+        stage,
+        percent: 8,
+      });
+    },
+    []
+  );
+
+  const cancelDocumentLoading = useCallback(() => {
+    loadingHoldActiveRef.current = false;
+    fullCompileDoneRef.current = true;
+    setLoadingDoc(null);
+  }, []);
+
+  // Lock all scrolling and smoothly drive the ~10s loading screen until full compilation completes
+  const isLoadingActive = Boolean(loadingDoc);
+  useEffect(() => {
+    if (!isLoadingActive) return;
+
+    const prevHtmlOverflow = document.documentElement.style.overflow;
+    const prevBodyOverflow = document.body.style.overflow;
+    const prevHtmlOverscroll = document.documentElement.style.overscrollBehavior;
+    const prevBodyOverscroll = document.body.style.overscrollBehavior;
+
+    document.documentElement.style.overflow = 'hidden';
+    document.body.style.overflow = 'hidden';
+    document.documentElement.style.overscrollBehavior = 'none';
+    document.body.style.overscrollBehavior = 'none';
+
+    const preventScrollEvent = (e: Event) => {
+      e.preventDefault();
+    };
+    const preventScrollKeys = (e: KeyboardEvent) => {
+      if (
+        e.key === 'ArrowUp' ||
+        e.key === 'ArrowDown' ||
+        e.key === 'PageUp' ||
+        e.key === 'PageDown' ||
+        e.key === 'Home' ||
+        e.key === 'End' ||
+        e.key === ' '
+      ) {
+        e.preventDefault();
+      }
+    };
+
+    window.addEventListener('wheel', preventScrollEvent, { passive: false });
+    window.addEventListener('touchmove', preventScrollEvent, { passive: false });
+    window.addEventListener('keydown', preventScrollKeys, { passive: false });
+
+    const session = loadingSessionRef.current;
+    let finishTimerId: number | null = null;
+    const intervalId = window.setInterval(() => {
+      if (session !== loadingSessionRef.current || !loadingHoldActiveRef.current) {
+        return;
+      }
+
+      const elapsed = Date.now() - loadingStartAtRef.current;
+      const ratio = Math.min(1, elapsed / MIN_LOADING_SCREEN_MS);
+      const doneCompiling = fullCompileDoneRef.current;
+
+      if (ratio >= 1 && doneCompiling) {
+        loadingHoldActiveRef.current = false;
+        window.clearInterval(intervalId);
+        setLoadingDoc((prev) =>
+          prev ? { ...prev, stage: 'Document ready', percent: 100 } : null
+        );
+        finishTimerId = window.setTimeout(() => {
+          if (session === loadingSessionRef.current) {
+            setLoadingDoc(null);
+            previewScrollRef.current?.scrollTo({ top: 0 });
+            window.scrollTo({ top: 0 });
+          }
+        }, 180);
+        return;
+      }
+
+      let stage: string;
+      if (ratio < 0.18) {
+        stage = 'Reading file and media references…';
+      } else if (ratio < 0.48) {
+        stage = 'Parsing Markdown & LaTeX…';
+      } else if (ratio < 0.78) {
+        stage = 'Typesetting equations & theorems…';
+      } else if (!doneCompiling) {
+        stage = 'Finishing heavy document layout…';
+      } else {
+        stage = 'Preparing smooth reading view…';
+      }
+
+      const targetPercent = doneCompiling
+        ? Math.min(99, Math.round(8 + ratio * 91))
+        : Math.min(95, Math.round(8 + ratio * 87));
+
+      setLoadingDoc((prev) =>
+        prev
+          ? {
+              ...prev,
+              stage,
+              percent: Math.max(prev.percent, targetPercent),
+            }
+          : null
+      );
+    }, 100);
+
+    return () => {
+      window.clearInterval(intervalId);
+      if (finishTimerId !== null) {
+        window.clearTimeout(finishTimerId);
+      }
+      document.documentElement.style.overflow = prevHtmlOverflow;
+      document.body.style.overflow = prevBodyOverflow;
+      document.documentElement.style.overscrollBehavior = prevHtmlOverscroll;
+      document.body.style.overscrollBehavior = prevBodyOverscroll;
+      window.removeEventListener('wheel', preventScrollEvent);
+      window.removeEventListener('touchmove', preventScrollEvent);
+      window.removeEventListener('keydown', preventScrollKeys);
+    };
+  }, [isLoadingActive]);
 
   // Off-main-thread Web Worker compilation with adaptive debounce & progress reporting
   useEffect(() => {
@@ -402,16 +538,11 @@ export default function DesktopApp() {
     }
 
     const docId = activeDoc.id;
-    const docName = activeDoc.name;
     const docSwitched = lastCompiledDocIdRef.current !== docId;
     lastCompiledDocIdRef.current = docId;
 
-    if (docSwitched) {
-      setLoadingDoc((prev) => ({
-        title: prev?.title || docName,
-        stage: 'Parsing Markdown & LaTeX…',
-        percent: Math.max(prev?.percent ?? 0, 25),
-      }));
+    if (docSwitched && loadingHoldActiveRef.current) {
+      fullCompileDoneRef.current = false;
     }
 
     const len = activeDoc.content.length;
@@ -423,23 +554,17 @@ export default function DesktopApp() {
     const timerId = window.setTimeout(() => {
       if (cancelled) return;
       client.compile(rawContent, fallbackSlug, activeMediaMap, {
-        onProgress: (percent, stage) => {
-          if (cancelled || !docSwitched) return;
-          setLoadingDoc((prev) => ({
-            title: prev?.title || docName,
-            stage,
-            percent: Math.max(prev?.percent ?? 0, percent),
-          }));
-        },
-        onComplete: (nextCompiled) => {
+        onComplete: (nextCompiled, isPartial) => {
           if (!cancelled) {
             setCompiledState({ docId, post: nextCompiled });
-            setLoadingDoc(null);
+            if (!isPartial) {
+              fullCompileDoneRef.current = true;
+            }
           }
         },
         onError: (err) => {
           if (!cancelled) {
-            setLoadingDoc(null);
+            cancelDocumentLoading();
             setStatusNotice({
               kind: 'error',
               text: err.message || 'Failed to render document.',
@@ -453,7 +578,7 @@ export default function DesktopApp() {
       cancelled = true;
       window.clearTimeout(timerId);
     };
-  }, [activeDoc?.id, activeDoc?.content, activeDoc?.name, activeMediaMap, editorOpen]);
+  }, [activeDoc?.id, activeDoc?.content, activeDoc?.name, activeMediaMap, cancelDocumentLoading, editorOpen]);
 
   useEffect(() => {
     if (!activeDocId) return;
@@ -565,6 +690,12 @@ export default function DesktopApp() {
       }
 
       if (firstTargetId) {
+        if (
+          firstTargetId === activeDocIdRef.current &&
+          compiledDocIdRef.current === firstTargetId
+        ) {
+          fullCompileDoneRef.current = true;
+        }
         setActiveDocId(firstTargetId);
       }
 
@@ -585,27 +716,26 @@ export default function DesktopApp() {
       try {
         const files = await openMarkdownFilesFromDisk({
           onFilesSelected: (names) => {
-            setLoadingDoc({
-              title: names.length === 1 ? names[0] : `${names.length} documents`,
-              stage: 'Reading file from disk…',
-              percent: 12,
-            });
+            beginDocumentLoading(
+              names.length === 1 ? names[0] : `${names.length} documents`,
+              'Reading file from disk…'
+            );
           },
         });
         if (files.length > 0) {
           ingestOpenedFiles(files, forceEditorMode);
         } else {
-          setLoadingDoc(null);
+          cancelDocumentLoading();
         }
       } catch (err) {
-        setLoadingDoc(null);
+        cancelDocumentLoading();
         setStatusNotice({
           kind: 'error',
           text: err instanceof Error ? err.message : 'Unable to open file.',
         });
       }
     },
-    [ingestOpenedFiles]
+    [beginDocumentLoading, cancelDocumentLoading, ingestOpenedFiles]
   );
 
   const handleOpenRecent = useCallback(
@@ -617,23 +747,19 @@ export default function DesktopApp() {
         });
         return;
       }
-      setLoadingDoc({
-        title: entry.name,
-        stage: 'Reading file from disk…',
-        percent: 12,
-      });
+      beginDocumentLoading(entry.name, 'Reading file from disk…');
       try {
         const opened = await openPathInTauri(entry.path);
         ingestOpenedFiles([opened]);
       } catch {
-        setLoadingDoc(null);
+        cancelDocumentLoading();
         setStatusNotice({
           kind: 'error',
           text: `Could not open "${entry.path}". It may have been moved or deleted.`,
         });
       }
     },
-    [ingestOpenedFiles]
+    [beginDocumentLoading, cancelDocumentLoading, ingestOpenedFiles]
   );
 
   const handleCreateNew = useCallback(() => {
@@ -928,21 +1054,19 @@ export default function DesktopApp() {
       const dropped = Array.from(e.dataTransfer.files || []);
       const markdownFiles = dropped.filter((f) => /\.(md|markdown|tex|txt)$/i.test(f.name));
       if (markdownFiles.length > 0) {
-        setLoadingDoc({
-          title:
-            markdownFiles.length === 1
-              ? markdownFiles[0].name
-              : `${markdownFiles.length} documents`,
-          stage: 'Reading dropped file…',
-          percent: 12,
-        });
+        beginDocumentLoading(
+          markdownFiles.length === 1
+            ? markdownFiles[0].name
+            : `${markdownFiles.length} documents`,
+          'Reading dropped file…'
+        );
         try {
           const opened = await Promise.all(
             markdownFiles.map(async (f) => ({ name: f.name, content: await f.text() }))
           );
           ingestOpenedFiles(opened);
         } catch (err) {
-          setLoadingDoc(null);
+          cancelDocumentLoading();
           setStatusNotice({
             kind: 'error',
             text: err instanceof Error ? err.message : 'Unable to read dropped file.',
@@ -950,7 +1074,7 @@ export default function DesktopApp() {
         }
       }
     },
-    [ingestOpenedFiles]
+    [beginDocumentLoading, cancelDocumentLoading, ingestOpenedFiles]
   );
 
   const handleEditorMediaDrop = useCallback(
@@ -966,18 +1090,17 @@ export default function DesktopApp() {
       const mediaFiles = dropped.filter((f) => !/\.(md|markdown|tex|txt)$/i.test(f.name));
 
       if (mdFiles.length > 0) {
-        setLoadingDoc({
-          title: mdFiles.length === 1 ? mdFiles[0].name : `${mdFiles.length} documents`,
-          stage: 'Reading dropped file…',
-          percent: 12,
-        });
+        beginDocumentLoading(
+          mdFiles.length === 1 ? mdFiles[0].name : `${mdFiles.length} documents`,
+          'Reading dropped file…'
+        );
         try {
           const opened = await Promise.all(
             mdFiles.map(async (f) => ({ name: f.name, content: await f.text() }))
           );
           ingestOpenedFiles(opened);
         } catch (err) {
-          setLoadingDoc(null);
+          cancelDocumentLoading();
           setStatusNotice({
             kind: 'error',
             text: err instanceof Error ? err.message : 'Unable to read dropped file.',
@@ -988,7 +1111,7 @@ export default function DesktopApp() {
         void attachMediaFiles(mediaFiles);
       }
     },
-    [attachMediaFiles, ingestOpenedFiles]
+    [attachMediaFiles, beginDocumentLoading, cancelDocumentLoading, ingestOpenedFiles]
   );
 
   const handleRemovePendingMedia = useCallback(
@@ -1228,13 +1351,11 @@ export default function DesktopApp() {
         </div>
       </header>
 
-      {/* Main Content: Loading Screen or Files Section */}
+      {loadingDoc && <DocumentLoadingScreen fullscreen loading={loadingDoc} />}
+
+      {/* Main Content: Files Section Only */}
       {!activeDoc || !displayMeta ? (
         <main className="mx-auto w-full max-w-3xl flex-1 px-4 py-12 sm:px-8 sm:py-16">
-          {loadingDoc ? (
-            <DocumentLoadingScreen loading={loadingDoc} />
-          ) : (
-            <>
           <div
             className={`rounded-md border p-8 sm:p-11 transition-colors ${
               isDraggingOverWindow
@@ -1339,8 +1460,6 @@ export default function DesktopApp() {
                 ))}
               </ul>
             </section>
-          )}
-          </>
           )}
         </main>
       ) : (
