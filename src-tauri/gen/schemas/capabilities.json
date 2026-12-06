@@ -1,0 +1,1 @@
+{"default":{"identifier":"default","description":"Default desktop capabilities for Principia Notes","local":true,"windows":["main"],"permissions":["core:default","dialog:default","fs:default",{"identifier":"fs:scope","allow":["$HOME/**/*","$DOCUMENT/**/*","$DESKTOP/**/*","$DOWNLOAD/**/*"]}]}}
