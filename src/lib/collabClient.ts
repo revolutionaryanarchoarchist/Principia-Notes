@@ -1,3 +1,4 @@
+import { invoke } from '@tauri-apps/api/core';
 import { fetch as tauriFetch } from '@tauri-apps/plugin-http';
 import {
   decryptJsonEnvelope,
@@ -103,12 +104,56 @@ export function getCollabDiagnostics(): CollabDiagnosticEntry[] {
   return [...collabDiagLog];
 }
 
+function extractHeaderValue(headers: HeadersInit | undefined, name: string): string | undefined {
+  if (!headers) return undefined;
+  const target = name.toLowerCase();
+  if (headers instanceof Headers) {
+    return headers.get(name) || undefined;
+  }
+  if (Array.isArray(headers)) {
+    const found = headers.find(([k]) => k.toLowerCase() === target);
+    return found?.[1];
+  }
+  for (const [k, v] of Object.entries(headers)) {
+    if (k.toLowerCase() === target && typeof v === 'string') {
+      return v;
+    }
+  }
+  return undefined;
+}
+
 async function collabFetch(
   endpoint: string,
   init: RequestInit & { timeoutMs?: number } = {}
 ): Promise<Response> {
   const { timeoutMs = 15_000, ...requestInit } = init;
   if (isDesktopTauri()) {
+    const method = (requestInit.method || 'GET').toUpperCase();
+    const contentType = extractHeaderValue(requestInit.headers, 'Content-Type');
+    const bodyStr = typeof requestInit.body === 'string' ? requestInit.body : undefined;
+
+    try {
+      const res = await invoke<{ status: number; body: string }>('collab_http_request', {
+        req: {
+          url: endpoint,
+          method,
+          contentType,
+          body: bodyStr,
+          timeoutMs,
+        },
+      });
+      const isNullBodyStatus = res.status === 204 || res.status === 205 || res.status === 304;
+      return new Response(isNullBodyStatus ? null : res.body, {
+        status: res.status,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (!/command\s+collab_http_request\s+not\s+found/i.test(msg)) {
+        throw new Error(msg);
+      }
+    }
+
     try {
       return await tauriFetch(endpoint, {
         ...requestInit,
@@ -116,7 +161,6 @@ async function collabFetch(
       });
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
-      // Only fall back to WebView fetch if running against an older binary lacking plugin-http
       if (/plugin.*http.*not\s+found|command.*http.*not\s+found/i.test(msg)) {
         return fetch(endpoint, requestInit);
       }
