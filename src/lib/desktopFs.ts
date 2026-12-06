@@ -1,4 +1,5 @@
 import { isTauri } from '@tauri-apps/api/core';
+import { documentDir } from '@tauri-apps/api/path';
 import { open as tauriOpenDialog, save as tauriSaveDialog } from '@tauri-apps/plugin-dialog';
 import { mkdir, readFile, readTextFile, writeFile, writeTextFile } from '@tauri-apps/plugin-fs';
 import { MediaPreviewMap } from './latexMarkdown';
@@ -293,9 +294,20 @@ export async function saveMarkdownFileToDisk(opts: {
   if (isDesktopTauri()) {
     let targetPath = !forceSaveAs ? currentPath : undefined;
     if (!targetPath) {
+      let defaultPath = currentPath || suggestedName;
+      if (!currentPath) {
+        try {
+          const docsDir = await documentDir();
+          if (docsDir) {
+            defaultPath = joinPath(docsDir, suggestedName);
+          }
+        } catch {
+          // fallback to bare suggestedName
+        }
+      }
       const chosen = await tauriSaveDialog({
         title: 'Save Document',
-        defaultPath: currentPath || suggestedName,
+        defaultPath,
         filters: [
           {
             name: 'Markdown Document',
@@ -338,10 +350,14 @@ export async function saveMarkdownFileToDisk(opts: {
 
   const w = window as PickerWindow;
   if (browserHandle && !forceSaveAs && canUseFileSystemAccessApi()) {
-    const writable = await browserHandle.createWritable();
-    await writable.write(content);
-    await writable.close();
-    return { saved: true, name: browserHandle.name, browserHandle };
+    try {
+      const writable = await browserHandle.createWritable();
+      await writable.write(content);
+      await writable.close();
+      return { saved: true, name: browserHandle.name, browserHandle };
+    } catch {
+      // Permission revoked or handle invalid; fall through to save picker / download
+    }
   }
 
   if (canUseFileSystemAccessApi() && typeof w.showSaveFilePicker === 'function') {
@@ -375,6 +391,6 @@ export async function saveMarkdownFileToDisk(opts: {
   document.body.appendChild(a);
   a.click();
   document.body.removeChild(a);
-  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+  window.setTimeout(() => URL.revokeObjectURL(url), 5000);
   return { saved: true, name: suggestedName };
 }

@@ -659,12 +659,14 @@ export default function DesktopApp() {
           ? activeDoc.name
           : `${slugBase}.md`;
 
+      const contentToSave = activeDoc.content;
+
       try {
         const result = await saveMarkdownFileToDisk({
           suggestedName,
           currentPath: activeDoc.path,
           browserHandle: activeDoc.browserHandle,
-          content: activeDoc.content,
+          content: contentToSave,
           pendingMedia: activeDoc.pendingMedia,
           forceSaveAs,
         });
@@ -700,7 +702,7 @@ export default function DesktopApp() {
               name: result.name,
               path: result.path ?? d.path,
               browserHandle: result.browserHandle ?? d.browserHandle,
-              savedContent: d.content,
+              savedContent: contentToSave,
               diskMediaPreviews: nextDiskPreviews,
               pendingMedia: nextPending,
             };
