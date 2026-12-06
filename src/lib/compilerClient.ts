@@ -3,19 +3,28 @@ import {
   CompiledPost,
   compileLatexMarkdownPreSanitized,
   hydrateTocHeadings,
-  makeBlockKeys,
   MediaPreviewMap,
   PreSanitizedCompileResult,
   sanitizeAndHydrateBlock,
 } from './latexMarkdown';
 import type { CompileWorkerRequest, CompileWorkerResponse } from '../workers/compiler.worker';
 
-const IMMEDIATE_BLOCK_BATCH = 32;
-const STREAM_BLOCK_BATCH = 40;
+const IMMEDIATE_BLOCK_BATCH = 24;
+const STREAM_BLOCK_BATCH = 48;
 
 export interface CompileProgressCallbacks {
-  onComplete: (compiled: CompiledPost) => void;
+  onProgress?: (percent: number, stage: string) => void;
+  onComplete: (compiled: CompiledPost, isPartial: boolean) => void;
   onError?: (err: Error) => void;
+}
+
+function hashBlockHtml(str: string): string {
+  let hash = 0x811c9dc5;
+  for (let i = 0; i < str.length; i++) {
+    hash ^= str.charCodeAt(i);
+    hash = Math.imul(hash, 0x01000193);
+  }
+  return (hash >>> 0).toString(36);
 }
 
 export class DocumentCompilerClient {
@@ -67,7 +76,6 @@ export class DocumentCompilerClient {
     const entry = this.pendingMap.get(data.id);
     this.pendingMap.delete(data.id);
 
-    // Ignore stale results superseded by a newer compile job
     if (!entry || data.id !== this.activeJobId) {
       return;
     }
@@ -77,6 +85,7 @@ export class DocumentCompilerClient {
       return;
     }
 
+    entry.callbacks.onProgress?.(65, 'Preparing document layout…');
     this.hydrateProgressively(data.id, data.result, entry.mediaPreviews, entry.callbacks);
   }
 
@@ -89,42 +98,59 @@ export class DocumentCompilerClient {
     this.cancelProgressiveHydration();
     const hydratedToc = hydrateTocHeadings(pre.toc, pre.mathSlots);
     const total = pre.rawBlocks.length;
+    const seenHashes = new Map<string, number>();
 
-    // Small/normal documents hydrate in a single pass (< 10ms)
+    const makeNextBlock = (html: string): CompiledBlock => {
+      const h = hashBlockHtml(html);
+      const count = (seenHashes.get(h) || 0) + 1;
+      seenHashes.set(h, count);
+      return { key: `blk-${h}-${count}`, html };
+    };
+
     if (total <= IMMEDIATE_BLOCK_BATCH) {
-      const htmlBlocks = pre.rawBlocks.map((b) =>
-        sanitizeAndHydrateBlock(b, pre.mathSlots, mediaPreviews)
+      const blocks: CompiledBlock[] = [];
+      for (let i = 0; i < total; i++) {
+        blocks.push(
+          makeNextBlock(sanitizeAndHydrateBlock(pre.rawBlocks[i], pre.mathSlots, mediaPreviews))
+        );
+      }
+      callbacks.onProgress?.(100, 'Ready');
+      callbacks.onComplete(
+        {
+          meta: pre.meta,
+          html: '',
+          blocks,
+          toc: hydratedToc,
+          readingMinutes: pre.readingMinutes,
+          equationCount: pre.equationCount,
+        },
+        false
       );
-      const blocks = makeBlockKeys(htmlBlocks);
-      callbacks.onComplete({
-        meta: pre.meta,
-        html: '',
-        blocks,
-        toc: hydratedToc,
-        readingMinutes: pre.readingMinutes,
-        equationCount: pre.equationCount,
-      });
       return;
     }
 
-    // Large documents: hydrate visible head immediately, stream the rest across animation frames
-    const hydratedHtmlBlocks: string[] = [];
+    // Hydrate initial viewport blocks immediately, then stream remaining blocks incrementally in O(1) per block
+    const blocks: CompiledBlock[] = [];
     const initialEnd = Math.min(IMMEDIATE_BLOCK_BATCH, total);
     for (let i = 0; i < initialEnd; i++) {
-      hydratedHtmlBlocks.push(
-        sanitizeAndHydrateBlock(pre.rawBlocks[i], pre.mathSlots, mediaPreviews)
+      blocks.push(
+        makeNextBlock(sanitizeAndHydrateBlock(pre.rawBlocks[i], pre.mathSlots, mediaPreviews))
       );
     }
 
     let cursor = initialEnd;
-    callbacks.onComplete({
-      meta: pre.meta,
-      html: '',
-      blocks: makeBlockKeys(hydratedHtmlBlocks),
-      toc: hydratedToc,
-      readingMinutes: pre.readingMinutes,
-      equationCount: pre.equationCount,
-    });
+    callbacks.onProgress?.(Math.round(65 + (cursor / total) * 35), 'Rendering sections…');
+    callbacks.onComplete(
+      {
+        meta: pre.meta,
+        html: '',
+        blocks: blocks.slice(),
+        toc: hydratedToc,
+        readingMinutes: pre.readingMinutes,
+        equationCount: pre.equationCount,
+      },
+      true
+    );
 
     const step = () => {
       if (jobId !== this.activeJobId) {
@@ -134,23 +160,30 @@ export class DocumentCompilerClient {
 
       const end = Math.min(cursor + STREAM_BLOCK_BATCH, total);
       for (let i = cursor; i < end; i++) {
-        hydratedHtmlBlocks.push(
-          sanitizeAndHydrateBlock(pre.rawBlocks[i], pre.mathSlots, mediaPreviews)
+        blocks.push(
+          makeNextBlock(sanitizeAndHydrateBlock(pre.rawBlocks[i], pre.mathSlots, mediaPreviews))
         );
       }
       cursor = end;
+      const done = cursor >= total;
 
-      const blocks: CompiledBlock[] = makeBlockKeys(hydratedHtmlBlocks);
-      callbacks.onComplete({
-        meta: pre.meta,
-        html: '',
-        blocks,
-        toc: hydratedToc,
-        readingMinutes: pre.readingMinutes,
-        equationCount: pre.equationCount,
-      });
+      callbacks.onProgress?.(
+        done ? 100 : Math.round(65 + (cursor / total) * 35),
+        done ? 'Ready' : 'Rendering sections…'
+      );
+      callbacks.onComplete(
+        {
+          meta: pre.meta,
+          html: '',
+          blocks: blocks.slice(),
+          toc: hydratedToc,
+          readingMinutes: pre.readingMinutes,
+          equationCount: pre.equationCount,
+        },
+        !done
+      );
 
-      if (cursor < total) {
+      if (!done) {
         this.rafId = requestAnimationFrame(step);
       } else {
         this.rafId = null;
@@ -170,12 +203,13 @@ export class DocumentCompilerClient {
     const jobId = this.nextJobId++;
     this.activeJobId = jobId;
 
-    // Clear superseded pending callbacks so closures don't accumulate
     for (const [id] of this.pendingMap) {
       if (id !== jobId) {
         this.pendingMap.delete(id);
       }
     }
+
+    callbacks.onProgress?.(20, 'Parsing Markdown & LaTeX…');
 
     const worker = this.ensureWorker();
     if (worker) {
@@ -185,7 +219,6 @@ export class DocumentCompilerClient {
       return jobId;
     }
 
-    // Fallback when Web Workers are unavailable
     try {
       const pre = compileLatexMarkdownPreSanitized(raw, fallbackSlug);
       this.hydrateProgressively(jobId, pre, mediaPreviews, callbacks);

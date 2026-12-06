@@ -47,25 +47,17 @@
   color: #e7e3dc;
 }
 
-/* Chunked rendering optimization: skip layout/paint for offscreen blocks */
+/* Chunked rendering optimization: isolate layout & style without scroll height jitter */
 .math-render-chunk {
-  content-visibility: auto;
-  contain-intrinsic-size: auto 240px;
+  contain: layout style;
 }
 
-.math-render-chunk > p {
-  margin-top: 1.15em;
-  margin-bottom: 1.15em;
-  text-align: justify;
-  hyphens: auto;
-}
-
+.math-render-chunk > p,
 .latex-prose > p,
 .latex-prose .math-render-chunk > p {
   margin-top: 1.15em;
   margin-bottom: 1.15em;
-  text-align: justify;
-  hyphens: auto;
+  text-align: left;
 }
 
 @media (max-width: 640px) {
@@ -568,8 +560,7 @@
   }
 
   .math-render-chunk {
-    content-visibility: visible !important;
-    contain-intrinsic-size: auto !important;
+    contain: none !important;
   }
 
   aside,

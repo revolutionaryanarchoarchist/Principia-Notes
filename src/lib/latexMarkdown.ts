@@ -89,7 +89,8 @@ const KATEX_MACROS: Record<string, string> = {
 const MAX_KATEX_CACHE = 2000;
 const MAX_SANITIZE_CACHE = 1500;
 const MAX_MATH_EXPR_LEN = 20000;
-const TOKENS_PER_BLOCK = 10;
+const TOKENS_PER_BLOCK = 24;
+const MIN_TOKENS_BEFORE_HEADING_SPLIT = 10;
 
 // Bounded LRU cache for KaTeX renders — avoids re-parsing unchanged equations
 const katexLruCache = new Map<string, string>();
@@ -157,6 +158,7 @@ function renderKatex(tex: string, displayMode: boolean): string {
   try {
     const rendered = katex.renderToString(trimmed, {
       displayMode,
+      output: 'html',
       throwOnError: false,
       strict: false,
       trust: false,
@@ -990,7 +992,8 @@ export function compileLatexMarkdownPreSanitized(
     }
     if (
       currentChunk.length > 0 &&
-      (token.type === 'heading' || currentChunk.length >= TOKENS_PER_BLOCK)
+      ((token.type === 'heading' && currentChunk.length >= MIN_TOKENS_BEFORE_HEADING_SPLIT) ||
+        currentChunk.length >= TOKENS_PER_BLOCK)
     ) {
       tokenChunks.push(currentChunk);
       currentChunk = [];

@@ -148,7 +148,9 @@ interface PickerWindow extends Window {
   showSaveFilePicker?: (opts?: unknown) => Promise<FileSystemFileHandle>;
 }
 
-function browserFileInputOpen(): Promise<OpenedDiskFile[]> {
+function browserFileInputOpen(
+  onFilesSelected?: (names: string[]) => void
+): Promise<OpenedDiskFile[]> {
   return new Promise((resolve) => {
     const input = document.createElement('input');
     input.type = 'file';
@@ -197,6 +199,9 @@ function browserFileInputOpen(): Promise<OpenedDiskFile[]> {
 
     input.onchange = async () => {
       const files = Array.from(input.files || []);
+      if (files.length > 0) {
+        onFilesSelected?.(files.map((f) => f.name));
+      }
       try {
         const results = await Promise.all(
           files.map(async (file) => ({
@@ -218,7 +223,11 @@ function browserFileInputOpen(): Promise<OpenedDiskFile[]> {
   });
 }
 
-export async function openMarkdownFilesFromDisk(): Promise<OpenedDiskFile[]> {
+export async function openMarkdownFilesFromDisk(opts?: {
+  onFilesSelected?: (names: string[]) => void;
+}): Promise<OpenedDiskFile[]> {
+  const onFilesSelected = opts?.onFilesSelected;
+
   if (isDesktopTauri()) {
     const selected = await tauriOpenDialog({
       multiple: true,
@@ -235,6 +244,8 @@ export async function openMarkdownFilesFromDisk(): Promise<OpenedDiskFile[]> {
     const paths = (Array.isArray(selected) ? selected : [selected]).filter(
       (p): p is string => typeof p === 'string'
     );
+    if (paths.length === 0) return [];
+    onFilesSelected?.(paths.map((p) => getFileName(p)));
     return Promise.all(paths.map((p) => openPathInTauri(p)));
   }
 
@@ -253,6 +264,9 @@ export async function openMarkdownFilesFromDisk(): Promise<OpenedDiskFile[]> {
           },
         ],
       });
+      if (handles.length > 0) {
+        onFilesSelected?.(handles.map((h) => h.name));
+      }
       return Promise.all(
         handles.map(async (handle) => {
           const file = await handle.getFile();
@@ -267,11 +281,11 @@ export async function openMarkdownFilesFromDisk(): Promise<OpenedDiskFile[]> {
       if (err instanceof DOMException && err.name === 'AbortError') {
         return [];
       }
-      return browserFileInputOpen();
+      return browserFileInputOpen(onFilesSelected);
     }
   }
 
-  return browserFileInputOpen();
+  return browserFileInputOpen(onFilesSelected);
 }
 
 export async function saveMarkdownFileToDisk(opts: {

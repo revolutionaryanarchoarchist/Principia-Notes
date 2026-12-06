@@ -22,6 +22,7 @@ import {
   useRef,
   useState,
 } from 'react';
+import { DocumentLoadingScreen, DocumentLoadingState } from './components/DocumentLoadingScreen';
 import { FilesSidebar, SidebarDocSummary } from './components/FilesSidebar';
 import { MathContent } from './components/MathContent';
 import { DEFAULT_SETTINGS, DesktopSettings, SettingsMenu } from './components/SettingsMenu';
@@ -303,8 +304,10 @@ export default function DesktopApp() {
   } | null>(null);
   const [isDraggingOverWindow, setIsDraggingOverWindow] = useState<boolean>(false);
   const [isDraggingMedia, setIsDraggingMedia] = useState<boolean>(false);
+  const [loadingDoc, setLoadingDoc] = useState<DocumentLoadingState | null>(null);
 
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const previewScrollRef = useRef<HTMLElement>(null);
   const mediaInputRef = useRef<HTMLInputElement>(null);
   const settingsMenuRef = useRef<HTMLDivElement>(null);
   const untitledCounterRef = useRef<number>(1);
@@ -389,7 +392,7 @@ export default function DesktopApp() {
     [compiledState, activeDoc]
   );
 
-  // Off-main-thread Web Worker compilation with adaptive debounce
+  // Off-main-thread Web Worker compilation with adaptive debounce & progress reporting
   useEffect(() => {
     const client = compilerClientRef.current;
     if (!activeDoc || !client) {
@@ -399,8 +402,17 @@ export default function DesktopApp() {
     }
 
     const docId = activeDoc.id;
+    const docName = activeDoc.name;
     const docSwitched = lastCompiledDocIdRef.current !== docId;
     lastCompiledDocIdRef.current = docId;
+
+    if (docSwitched) {
+      setLoadingDoc((prev) => ({
+        title: prev?.title || docName,
+        stage: 'Parsing Markdown & LaTeX…',
+        percent: Math.max(prev?.percent ?? 0, 25),
+      }));
+    }
 
     const len = activeDoc.content.length;
     const delayMs = docSwitched || !editorOpen ? 0 : len > 150_000 ? 380 : len > 30_000 ? 200 : 80;
@@ -411,9 +423,27 @@ export default function DesktopApp() {
     const timerId = window.setTimeout(() => {
       if (cancelled) return;
       client.compile(rawContent, fallbackSlug, activeMediaMap, {
+        onProgress: (percent, stage) => {
+          if (cancelled || !docSwitched) return;
+          setLoadingDoc((prev) => ({
+            title: prev?.title || docName,
+            stage,
+            percent: Math.max(prev?.percent ?? 0, percent),
+          }));
+        },
         onComplete: (nextCompiled) => {
           if (!cancelled) {
             setCompiledState({ docId, post: nextCompiled });
+            setLoadingDoc(null);
+          }
+        },
+        onError: (err) => {
+          if (!cancelled) {
+            setLoadingDoc(null);
+            setStatusNotice({
+              kind: 'error',
+              text: err.message || 'Failed to render document.',
+            });
           }
         },
       });
@@ -424,6 +454,12 @@ export default function DesktopApp() {
       window.clearTimeout(timerId);
     };
   }, [activeDoc?.id, activeDoc?.content, activeDoc?.name, activeMediaMap, editorOpen]);
+
+  useEffect(() => {
+    if (!activeDocId) return;
+    previewScrollRef.current?.scrollTo({ top: 0 });
+    window.scrollTo({ top: 0 });
+  }, [activeDocId]);
 
   const isDirty = Boolean(activeDoc && isDocDirty(activeDoc));
 
@@ -547,11 +583,22 @@ export default function DesktopApp() {
   const handleOpenFiles = useCallback(
     async (forceEditorMode?: boolean) => {
       try {
-        const files = await openMarkdownFilesFromDisk();
+        const files = await openMarkdownFilesFromDisk({
+          onFilesSelected: (names) => {
+            setLoadingDoc({
+              title: names.length === 1 ? names[0] : `${names.length} documents`,
+              stage: 'Reading file from disk…',
+              percent: 12,
+            });
+          },
+        });
         if (files.length > 0) {
           ingestOpenedFiles(files, forceEditorMode);
+        } else {
+          setLoadingDoc(null);
         }
       } catch (err) {
+        setLoadingDoc(null);
         setStatusNotice({
           kind: 'error',
           text: err instanceof Error ? err.message : 'Unable to open file.',
@@ -570,10 +617,16 @@ export default function DesktopApp() {
         });
         return;
       }
+      setLoadingDoc({
+        title: entry.name,
+        stage: 'Reading file from disk…',
+        percent: 12,
+      });
       try {
         const opened = await openPathInTauri(entry.path);
         ingestOpenedFiles([opened]);
       } catch {
+        setLoadingDoc(null);
         setStatusNotice({
           kind: 'error',
           text: `Could not open "${entry.path}". It may have been moved or deleted.`,
@@ -875,10 +928,26 @@ export default function DesktopApp() {
       const dropped = Array.from(e.dataTransfer.files || []);
       const markdownFiles = dropped.filter((f) => /\.(md|markdown|tex|txt)$/i.test(f.name));
       if (markdownFiles.length > 0) {
-        const opened = await Promise.all(
-          markdownFiles.map(async (f) => ({ name: f.name, content: await f.text() }))
-        );
-        ingestOpenedFiles(opened);
+        setLoadingDoc({
+          title:
+            markdownFiles.length === 1
+              ? markdownFiles[0].name
+              : `${markdownFiles.length} documents`,
+          stage: 'Reading dropped file…',
+          percent: 12,
+        });
+        try {
+          const opened = await Promise.all(
+            markdownFiles.map(async (f) => ({ name: f.name, content: await f.text() }))
+          );
+          ingestOpenedFiles(opened);
+        } catch (err) {
+          setLoadingDoc(null);
+          setStatusNotice({
+            kind: 'error',
+            text: err instanceof Error ? err.message : 'Unable to read dropped file.',
+          });
+        }
       }
     },
     [ingestOpenedFiles]
@@ -897,10 +966,23 @@ export default function DesktopApp() {
       const mediaFiles = dropped.filter((f) => !/\.(md|markdown|tex|txt)$/i.test(f.name));
 
       if (mdFiles.length > 0) {
-        const opened = await Promise.all(
-          mdFiles.map(async (f) => ({ name: f.name, content: await f.text() }))
-        );
-        ingestOpenedFiles(opened);
+        setLoadingDoc({
+          title: mdFiles.length === 1 ? mdFiles[0].name : `${mdFiles.length} documents`,
+          stage: 'Reading dropped file…',
+          percent: 12,
+        });
+        try {
+          const opened = await Promise.all(
+            mdFiles.map(async (f) => ({ name: f.name, content: await f.text() }))
+          );
+          ingestOpenedFiles(opened);
+        } catch (err) {
+          setLoadingDoc(null);
+          setStatusNotice({
+            kind: 'error',
+            text: err instanceof Error ? err.message : 'Unable to read dropped file.',
+          });
+        }
       }
       if (mediaFiles.length > 0) {
         void attachMediaFiles(mediaFiles);
@@ -935,10 +1017,7 @@ export default function DesktopApp() {
   }, []);
 
   const scrollToSection = useCallback((id: string) => {
-    const el = document.getElementById(id);
-    if (el) {
-      el.scrollIntoView({ behavior: 'smooth', block: 'start' });
-    }
+    window.dispatchEvent(new CustomEvent('principia-scroll-to', { detail: id }));
   }, []);
 
   const readerMaxWidthClass =
@@ -983,7 +1062,7 @@ export default function DesktopApp() {
       className="flex min-h-screen flex-col bg-[#FBF9F5] text-[#1C1917] transition-colors duration-150 dark:bg-[#141311] dark:text-[#EAE6DF] print:block print:min-h-0 print:bg-white print:text-black"
     >
       {/* Dedicated Top Bar for Opening Files & Settings Menu */}
-      <header className="no-print sticky top-0 z-30 border-b border-[#D6CEBE] bg-[#F5F1E8]/95 backdrop-blur-sm dark:border-[#2C2925] dark:bg-[#1A1815]/95">
+      <header className="no-print sticky top-0 z-30 border-b border-[#D6CEBE] bg-[#F5F1E8] dark:border-[#2C2925] dark:bg-[#1A1815]">
         <div className="mx-auto flex max-w-[1600px] flex-wrap items-center justify-between gap-2 px-3 py-2 sm:px-5">
           {/* Left: Sidebar toggle + Open / New / Save File Controls */}
           <div className="flex flex-wrap items-center gap-1.5">
@@ -1149,9 +1228,13 @@ export default function DesktopApp() {
         </div>
       </header>
 
-      {/* Main Content: Files Section Only */}
+      {/* Main Content: Loading Screen or Files Section */}
       {!activeDoc || !displayMeta ? (
         <main className="mx-auto w-full max-w-3xl flex-1 px-4 py-12 sm:px-8 sm:py-16">
+          {loadingDoc ? (
+            <DocumentLoadingScreen loading={loadingDoc} />
+          ) : (
+            <>
           <div
             className={`rounded-md border p-8 sm:p-11 transition-colors ${
               isDraggingOverWindow
@@ -1256,6 +1339,8 @@ export default function DesktopApp() {
                 ))}
               </ul>
             </section>
+          )}
+          </>
           )}
         </main>
       ) : (
@@ -1427,9 +1512,10 @@ export default function DesktopApp() {
                 </section>
 
                 <section
+                  ref={previewScrollRef}
                   aria-label="Typeset preview"
                   style={{ fontSize: `${settings.readerFontPx}px` }}
-                  className="rounded-md border border-[#D6CEBE] bg-[#FBF9F5] p-6 sm:p-8 xl:max-h-[calc(100vh-110px)] xl:overflow-y-auto print:border-0 print:bg-white print:p-0 print:max-h-none print:overflow-visible dark:border-[#2E2A24] dark:bg-[#141311]"
+                  className="overscroll-contain rounded-md border border-[#D6CEBE] bg-[#FBF9F5] p-6 sm:p-8 xl:max-h-[calc(100vh-110px)] xl:overflow-y-auto print:border-0 print:bg-white print:p-0 print:max-h-none print:overflow-visible dark:border-[#2E2A24] dark:bg-[#141311]"
                 >
                   <table className="print-layout-table" role="presentation">
                     <thead className="print-layout-thead" aria-hidden="true">
@@ -1483,10 +1569,22 @@ export default function DesktopApp() {
                             </header>
 
                             <div className="mt-6">
-                              {compiled && (
+                              {compiled ? (
                                 <MathContent
                                   blocks={compiled.blocks}
                                   dropCap={settings.dropCap}
+                                  scrollContainerRef={previewScrollRef}
+                                />
+                              ) : (
+                                <DocumentLoadingScreen
+                                  compact
+                                  loading={
+                                    loadingDoc || {
+                                      title: displayMeta.title || activeDoc.name,
+                                      stage: 'Typesetting equations…',
+                                      percent: 35,
+                                    }
+                                  }
                                 />
                               )}
                             </div>
@@ -1568,10 +1666,20 @@ export default function DesktopApp() {
                                 settings.showToc && tocList.length > 0 ? 'lg:mx-0' : ''
                               } print:max-w-none`}
                             >
-                              {compiled && (
+                              {compiled ? (
                                 <MathContent
                                   blocks={compiled.blocks}
                                   dropCap={settings.dropCap}
+                                />
+                              ) : (
+                                <DocumentLoadingScreen
+                                  loading={
+                                    loadingDoc || {
+                                      title: displayMeta.title || activeDoc.name,
+                                      stage: 'Typesetting equations…',
+                                      percent: 35,
+                                    }
+                                  }
                                 />
                               )}
                             </div>
