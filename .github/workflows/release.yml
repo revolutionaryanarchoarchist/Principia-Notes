@@ -64,6 +64,8 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
+          tauriScript: npm run tauri
+          includeUpdaterJson: false
           tagName: ${{ github.event_name == 'push' && github.ref_name || 'v__VERSION__' }}
           releaseName: 'Principia Notes v__VERSION__'
           releaseBody: 'Linux desktop release (`.AppImage` and `.deb`). See README for installation and build instructions.'
