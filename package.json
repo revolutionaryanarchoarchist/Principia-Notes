@@ -19,6 +19,7 @@
     "@tauri-apps/api": "^2.13.0",
     "@tauri-apps/plugin-dialog": "^2.9.0",
     "@tauri-apps/plugin-fs": "^2.8.0",
+    "@tauri-apps/plugin-http": "^2.10.0",
     "@types/katex": "^0.16.8",
     "@vitejs/plugin-react": "^6.1.1",
     "dompurify": "^3.5.1",

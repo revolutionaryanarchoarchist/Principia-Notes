@@ -13,7 +13,13 @@ import {
   X,
 } from 'lucide-react';
 import { memo, useEffect, useState } from 'react';
-import { CollabConnectionStatus, CollabPeerInfo, testWorkerHealth } from '../lib/collabClient';
+import {
+  CollabConnectionStatus,
+  CollabDiagnosticEntry,
+  CollabPeerInfo,
+  getCollabDiagnostics,
+  testWorkerHealth,
+} from '../lib/collabClient';
 import { normalizeWorkerUrl } from '../lib/collabCrypto';
 
 export interface ActiveCollabView {
@@ -68,6 +74,8 @@ export const CollabModal = memo(function CollabModal({
   const [joinInput, setJoinInput] = useState('');
   const [busyAction, setBusyAction] = useState<'share' | 'join' | 'test' | null>(null);
   const [modalError, setModalError] = useState<string | null>(null);
+  const [errorTrace, setErrorTrace] = useState<CollabDiagnosticEntry[]>([]);
+  const [copiedError, setCopiedError] = useState(false);
   const [testSuccess, setTestSuccess] = useState<string | null>(null);
   const [copiedLink, setCopiedLink] = useState(false);
   const [showDeployHelp, setShowDeployHelp] = useState(false);
@@ -104,20 +112,23 @@ export const CollabModal = memo(function CollabModal({
 
   const handleTestWorker = async () => {
     setModalError(null);
+    setErrorTrace([]);
     setTestSuccess(null);
     setBusyAction('test');
     try {
       const normalized = normalizeWorkerUrl(workerUrl);
       const health = await testWorkerHealth(normalized);
       setWorkerUrl(normalized);
+      const versionNote = health.workerVersion ? ` · v${health.workerVersion}` : ' · older Worker script';
       setTestSuccess(
         health.storage === 'durable-object'
-          ? 'Connected to Cloudflare Worker (Durable Object + live WebSockets ready).'
+          ? `Connected to Cloudflare Worker (Durable Object + live WebSockets ready${versionNote}).`
           : health.storage === 'kv'
-            ? 'Connected to Cloudflare Worker (Workers KV sync mode ready).'
-            : 'Connected to Cloudflare Worker (E2EE relay ready).'
+            ? `Connected to Cloudflare Worker (Workers KV sync mode ready${versionNote}).`
+            : `Connected to Cloudflare Worker (E2EE relay ready${versionNote}).`
       );
     } catch (err) {
+      setErrorTrace(getCollabDiagnostics().slice(-5));
       setModalError(err instanceof Error ? err.message : 'Unable to reach Cloudflare Worker.');
     } finally {
       setBusyAction(null);
@@ -126,11 +137,13 @@ export const CollabModal = memo(function CollabModal({
 
   const handleShareClick = async () => {
     setModalError(null);
+    setErrorTrace([]);
     setTestSuccess(null);
     setBusyAction('share');
     try {
       await onStartSharing();
     } catch (err) {
+      setErrorTrace(getCollabDiagnostics().slice(-5));
       setModalError(err instanceof Error ? err.message : 'Failed to start encrypted sync.');
     } finally {
       setBusyAction(null);
@@ -139,6 +152,7 @@ export const CollabModal = memo(function CollabModal({
 
   const handleJoinClick = async () => {
     setModalError(null);
+    setErrorTrace([]);
     setTestSuccess(null);
     setBusyAction('join');
     try {
@@ -146,9 +160,25 @@ export const CollabModal = memo(function CollabModal({
       setJoinInput('');
       onClose();
     } catch (err) {
+      setErrorTrace(getCollabDiagnostics().slice(-5));
       setModalError(err instanceof Error ? err.message : 'Unable to open shared link.');
     } finally {
       setBusyAction(null);
+    }
+  };
+
+  const handleCopyError = async () => {
+    if (!modalError) return;
+    const lines = [
+      `Error: ${modalError}`,
+      ...errorTrace.map((e) => `[${e.at}] ${e.action} ${e.method} ${e.endpoint} -> ${e.outcome}`),
+    ];
+    try {
+      await navigator.clipboard?.writeText(lines.join('\n'));
+      setCopiedError(true);
+      window.setTimeout(() => setCopiedError(false), 1800);
+    } catch {
+      // ignore clipboard denial
     }
   };
 
@@ -531,12 +561,30 @@ export const CollabModal = memo(function CollabModal({
         )}
 
         {modalError && (
-          <p
+          <div
             role="alert"
-            className="mt-3 rounded border border-[#9A3412]/35 bg-[#FEF2F2] px-3 py-2 text-xs text-[#9A3412] dark:border-[#F87171]/35 dark:bg-[#2A1515] dark:text-[#FCA5A5]"
+            className="mt-3 rounded border border-[#9A3412]/35 bg-[#FEF2F2] px-3 py-2.5 text-xs text-[#9A3412] dark:border-[#F87171]/35 dark:bg-[#2A1515] dark:text-[#FCA5A5]"
           >
-            {modalError}
-          </p>
+            <div className="flex items-start justify-between gap-2">
+              <p className="break-words">{modalError}</p>
+              <button
+                type="button"
+                onClick={() => void handleCopyError()}
+                className="shrink-0 rounded border border-[#9A3412]/30 px-2 py-0.5 text-[10px] font-medium hover:bg-[#9A3412]/10 dark:border-[#FCA5A5]/30 dark:hover:bg-[#FCA5A5]/10"
+              >
+                {copiedError ? 'Copied' : 'Copy error'}
+              </button>
+            </div>
+            {errorTrace.length > 0 && (
+              <ul className="font-latex-mono mt-2 space-y-0.5 border-t border-[#9A3412]/20 pt-1.5 text-[10px] opacity-90 dark:border-[#FCA5A5]/20">
+                {errorTrace.map((entry, idx) => (
+                  <li key={`${entry.at}-${idx}`} className="break-all">
+                    [{entry.at}] {entry.action} {entry.method} → {entry.outcome}
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
         )}
       </div>
     </div>

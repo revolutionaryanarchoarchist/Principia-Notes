@@ -1,3 +1,4 @@
+import { fetch as tauriFetch } from '@tauri-apps/plugin-http';
 import {
   decryptJsonEnvelope,
   EncryptedEnvelope,
@@ -6,6 +7,7 @@ import {
   normalizeWorkerUrl,
   toWorkerWebSocketUrl,
 } from './collabCrypto';
+import { isDesktopTauri } from './desktopFs';
 
 export type CollabConnectionStatus =
   | 'disconnected'
@@ -70,6 +72,58 @@ function pickPeerColor(id: string): string {
 
 export interface WorkerHealthInfo {
   storage: 'durable-object' | 'kv' | 'unconfigured' | 'unknown';
+  workerVersion?: number;
+}
+
+export interface CollabDiagnosticEntry {
+  at: string;
+  action: 'TEST' | 'UPLOAD' | 'FETCH';
+  method: string;
+  endpoint: string;
+  outcome: string;
+}
+
+const MAX_DIAG_ENTRIES = 12;
+const collabDiagLog: CollabDiagnosticEntry[] = [];
+
+function recordCollabDiag(
+  action: CollabDiagnosticEntry['action'],
+  method: string,
+  endpoint: string,
+  outcome: string
+) {
+  const at = new Date().toISOString().slice(11, 19);
+  collabDiagLog.push({ at, action, method, endpoint, outcome });
+  if (collabDiagLog.length > MAX_DIAG_ENTRIES) {
+    collabDiagLog.splice(0, collabDiagLog.length - MAX_DIAG_ENTRIES);
+  }
+}
+
+export function getCollabDiagnostics(): CollabDiagnosticEntry[] {
+  return [...collabDiagLog];
+}
+
+async function collabFetch(
+  endpoint: string,
+  init: RequestInit & { timeoutMs?: number } = {}
+): Promise<Response> {
+  const { timeoutMs = 15_000, ...requestInit } = init;
+  if (isDesktopTauri()) {
+    try {
+      return await tauriFetch(endpoint, {
+        ...requestInit,
+        connectTimeout: timeoutMs,
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      // Only fall back to WebView fetch if running against an older binary lacking plugin-http
+      if (/plugin.*http.*not\s+found|command.*http.*not\s+found/i.test(msg)) {
+        return fetch(endpoint, requestInit);
+      }
+      throw err;
+    }
+  }
+  return fetch(endpoint, requestInit);
 }
 
 async function readWorkerError(res: Response, fallback: string): Promise<string> {
@@ -88,8 +142,10 @@ function formatFetchFailure(err: unknown, actionLabel: string, endpointUrl: stri
   if (err instanceof DOMException && err.name === 'AbortError') {
     return `${actionLabel} timed out reaching ${endpointUrl}. Check that the Worker is running and reachable.`;
   }
+  const errName = err instanceof Error ? err.name : 'Error';
   const detail = err instanceof Error ? err.message : String(err);
-  return `${actionLabel} failed reaching ${endpointUrl}: ${detail}. Verify the Worker URL, CORS/network access, and that cloudflare-worker/index.js is deployed with COLLAB_ROOMS or COLLAB_KV.`;
+  const modeTag = isDesktopTauri() ? 'desktop-http' : 'web-fetch';
+  return `${actionLabel} failed reaching ${endpointUrl} [${modeTag}] (${errName}: ${detail}). Verify the Worker URL, CORS/network access, and that cloudflare-worker/index.js is deployed with COLLAB_ROOMS or COLLAB_KV.`;
 }
 
 export async function testWorkerHealth(workerUrl: string): Promise<WorkerHealthInfo> {
@@ -100,28 +156,36 @@ export async function testWorkerHealth(workerUrl: string): Promise<WorkerHealthI
   try {
     let res: Response;
     try {
-      res = await fetch(endpoint, {
+      res = await collabFetch(endpoint, {
         method: 'GET',
         mode: 'cors',
         cache: 'no-store',
         signal: controller.signal,
+        timeoutMs: 8000,
       });
     } catch (err) {
-      throw new Error(formatFetchFailure(err, 'Health check', endpoint));
+      const msg = formatFetchFailure(err, 'Health check', endpoint);
+      recordCollabDiag('TEST', 'GET', endpoint, err instanceof Error ? `${err.name}: ${err.message}` : String(err));
+      throw new Error(msg);
     }
 
     if (!res.ok) {
-      throw new Error(await readWorkerError(res, `Worker health check returned HTTP ${res.status}`));
+      const errMsg = await readWorkerError(res, `Worker health check returned HTTP ${res.status}`);
+      recordCollabDiag('TEST', 'GET', endpoint, `HTTP ${res.status}: ${errMsg}`);
+      throw new Error(errMsg);
     }
     const data = (await res.json()) as {
       ok?: boolean;
       service?: string;
+      workerVersion?: number;
       storage?: string;
     };
     if (!data?.ok) {
+      recordCollabDiag('TEST', 'GET', endpoint, 'Invalid JSON (ok !== true)');
       throw new Error('Unexpected response from Cloudflare Worker.');
     }
     if (data.storage === 'unconfigured') {
+      recordCollabDiag('TEST', 'GET', endpoint, 'HTTP 200 (storage: unconfigured)');
       throw new Error(
         'Worker is reachable, but has no storage binding yet. Bind COLLAB_ROOMS (via wrangler deploy) or bind a KV Namespace named COLLAB_KV in Cloudflare Dashboard.'
       );
@@ -130,7 +194,16 @@ export async function testWorkerHealth(workerUrl: string): Promise<WorkerHealthI
       data.storage === 'durable-object' || data.storage === 'kv'
         ? data.storage
         : 'unknown';
-    return { storage };
+    recordCollabDiag(
+      'TEST',
+      'GET',
+      endpoint,
+      `HTTP ${res.status} OK (storage=${storage}, v=${data.workerVersion ?? 1})`
+    );
+    return {
+      storage,
+      workerVersion: typeof data.workerVersion === 'number' ? data.workerVersion : undefined,
+    };
   } finally {
     window.clearTimeout(timeout);
   }
@@ -149,24 +222,31 @@ export async function fetchEncryptedSnapshot(opts: {
   const timeout = window.setTimeout(() => controller.abort(), 15_000);
   let res: Response;
   try {
-    res = await fetch(endpoint, {
+    res = await collabFetch(endpoint, {
       method: 'GET',
       mode: 'cors',
       cache: 'no-store',
       signal: controller.signal,
+      timeoutMs: 15_000,
     });
   } catch (err) {
+    recordCollabDiag('FETCH', 'GET', endpoint, err instanceof Error ? `${err.name}: ${err.message}` : String(err));
     throw new Error(formatFetchFailure(err, 'Room fetch', endpoint));
   } finally {
     window.clearTimeout(timeout);
   }
 
   if (res.status === 404) {
+    recordCollabDiag('FETCH', 'GET', endpoint, 'HTTP 404 (not found)');
     throw new Error('Shared document not found on this Worker (or expired).');
   }
   if (!res.ok) {
-    throw new Error(await readWorkerError(res, 'Failed to fetch encrypted document'));
+    const errMsg = await readWorkerError(res, 'Failed to fetch encrypted document');
+    recordCollabDiag('FETCH', 'GET', endpoint, `HTTP ${res.status}: ${errMsg}`);
+    throw new Error(errMsg);
   }
+
+  recordCollabDiag('FETCH', 'GET', endpoint, `HTTP ${res.status} OK`);
 
   const data = (await res.json()) as {
     version?: number;
@@ -227,34 +307,48 @@ export async function uploadEncryptedSnapshot(opts: {
     const controller = new AbortController();
     const timeout = window.setTimeout(() => controller.abort(), 15_000);
     try {
-      return await fetch(endpoint, {
+      return await collabFetch(endpoint, {
         method,
         mode: 'cors',
         cache: 'no-store',
         headers: { 'Content-Type': contentType },
         body: payloadJson,
         signal: controller.signal,
+        timeoutMs: 15_000,
       });
     } finally {
       window.clearTimeout(timeout);
     }
   };
 
+  let methodUsed: 'POST' | 'PUT' = 'POST';
   let res: Response;
   try {
     // Use POST with text/plain first (CORS simple request — avoids preflight & WAF PUT blocks).
     // Automatically fall back to PUT if targeting an older deployed Worker that only handles PUT.
     res = await sendUpload('POST', 'text/plain;charset=UTF-8');
     if (res.status === 405) {
+      recordCollabDiag('UPLOAD', 'POST', endpoint, 'HTTP 405 (retrying PUT)');
+      methodUsed = 'PUT';
       res = await sendUpload('PUT', 'application/json');
     }
   } catch (err) {
+    recordCollabDiag(
+      'UPLOAD',
+      methodUsed,
+      endpoint,
+      err instanceof Error ? `${err.name}: ${err.message}` : String(err)
+    );
     throw new Error(formatFetchFailure(err, 'Encrypted upload', endpoint));
   }
 
   if (!res.ok) {
-    throw new Error(await readWorkerError(res, 'Failed to upload encrypted snapshot'));
+    const errMsg = await readWorkerError(res, 'Failed to upload encrypted snapshot');
+    recordCollabDiag('UPLOAD', methodUsed, endpoint, `HTTP ${res.status}: ${errMsg}`);
+    throw new Error(errMsg);
   }
+
+  recordCollabDiag('UPLOAD', methodUsed, endpoint, `HTTP ${res.status} OK`);
 
   const data = (await res.json()) as { version?: number; updatedAt?: number };
   return {
@@ -524,9 +618,9 @@ export class CollabSessionClient {
     if (this.disposed || this.pollInFlight || !this.cryptoKey) return;
     this.pollInFlight = true;
     try {
-      const res = await fetch(
+      const res = await collabFetch(
         `${this.workerUrl}/room/${encodeURIComponent(this.roomId)}?sinceVersion=${this.latestKnownVersion}`,
-        { method: 'GET', cache: 'no-store' }
+        { method: 'GET', mode: 'cors', cache: 'no-store', timeoutMs: 10_000 }
       );
       if (!res.ok || this.disposed) return;
       const data = (await res.json()) as {

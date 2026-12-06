@@ -384,6 +384,7 @@ export default {
         return jsonResponse({
           ok: true,
           service: "principia-collab-worker",
+          workerVersion: 2,
           e2ee: true,
           storage: storageMode,
         });

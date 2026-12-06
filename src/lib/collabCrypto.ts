@@ -87,14 +87,24 @@ export function generateCollabKeyBase64Url(): string {
   return bytesToBase64Url(rawKey);
 }
 
+function requireSubtleCrypto(): SubtleCrypto {
+  if (typeof crypto === 'undefined' || !crypto.subtle) {
+    throw new Error(
+      'Web Crypto (crypto.subtle) is unavailable in this environment. Ensure Principia Notes runs in a secure context.'
+    );
+  }
+  return crypto.subtle;
+}
+
 export async function importCollabKey(keyB64Url: string): Promise<CryptoKey> {
+  const subtle = requireSubtleCrypto();
   const raw = base64UrlToBytes(keyB64Url.trim());
   if (raw.byteLength !== 32) {
     throw new Error('Invalid encryption key in share link.');
   }
   const keyBuffer = new ArrayBuffer(raw.byteLength);
   new Uint8Array(keyBuffer).set(raw);
-  return crypto.subtle.importKey(
+  return subtle.importKey(
     'raw',
     keyBuffer,
     { name: 'AES-GCM', length: 256 },
@@ -108,12 +118,13 @@ export async function encryptJsonEnvelope<T>(
   roomId: string,
   payload: T
 ): Promise<EncryptedEnvelope> {
+  const subtle = requireSubtleCrypto();
   const iv = new Uint8Array(12);
   crypto.getRandomValues(iv);
   const plaintext = textEncoder.encode(JSON.stringify(payload));
   const aad = textEncoder.encode(roomId);
 
-  const cipherBuffer = await crypto.subtle.encrypt(
+  const cipherBuffer = await subtle.encrypt(
     {
       name: 'AES-GCM',
       iv,
@@ -134,6 +145,7 @@ export async function decryptJsonEnvelope<T>(
   roomId: string,
   envelope: EncryptedEnvelope
 ): Promise<T> {
+  const subtle = requireSubtleCrypto();
   const iv = base64UrlToBytes(envelope.iv);
   if (iv.byteLength !== 12) {
     throw new Error('Invalid IV length in encrypted payload.');
@@ -144,7 +156,7 @@ export async function decryptJsonEnvelope<T>(
   const cipherBuffer = new ArrayBuffer(ciphertext.byteLength);
   new Uint8Array(cipherBuffer).set(ciphertext);
 
-  const plainBuffer = await crypto.subtle.decrypt(
+  const plainBuffer = await subtle.decrypt(
     {
       name: 'AES-GCM',
       iv,
