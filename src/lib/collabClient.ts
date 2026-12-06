@@ -68,22 +68,69 @@ function pickPeerColor(id: string): string {
   return PEER_COLORS[hash % PEER_COLORS.length];
 }
 
-export async function testWorkerHealth(workerUrl: string): Promise<void> {
+export interface WorkerHealthInfo {
+  storage: 'durable-object' | 'kv' | 'unconfigured' | 'unknown';
+}
+
+async function readWorkerError(res: Response, fallback: string): Promise<string> {
+  try {
+    const data = (await res.json()) as { error?: string };
+    if (typeof data?.error === 'string' && data.error.trim()) {
+      return data.error;
+    }
+  } catch {
+    // ignore non-JSON body
+  }
+  return `${fallback} (HTTP ${res.status}).`;
+}
+
+function formatFetchFailure(err: unknown, actionLabel: string, endpointUrl: string): string {
+  if (err instanceof DOMException && err.name === 'AbortError') {
+    return `${actionLabel} timed out reaching ${endpointUrl}. Check that the Worker is running and reachable.`;
+  }
+  const detail = err instanceof Error ? err.message : String(err);
+  return `${actionLabel} failed reaching ${endpointUrl}: ${detail}. Verify the Worker URL, CORS/network access, and that cloudflare-worker/index.js is deployed with COLLAB_ROOMS or COLLAB_KV.`;
+}
+
+export async function testWorkerHealth(workerUrl: string): Promise<WorkerHealthInfo> {
   const base = normalizeWorkerUrl(workerUrl);
+  const endpoint = `${base}/health`;
   const controller = new AbortController();
   const timeout = window.setTimeout(() => controller.abort(), 8000);
   try {
-    const res = await fetch(`${base}/health`, {
-      method: 'GET',
-      signal: controller.signal,
-    });
-    if (!res.ok) {
-      throw new Error(`Worker responded with HTTP ${res.status}`);
+    let res: Response;
+    try {
+      res = await fetch(endpoint, {
+        method: 'GET',
+        mode: 'cors',
+        cache: 'no-store',
+        signal: controller.signal,
+      });
+    } catch (err) {
+      throw new Error(formatFetchFailure(err, 'Health check', endpoint));
     }
-    const data = (await res.json()) as { ok?: boolean; service?: string };
+
+    if (!res.ok) {
+      throw new Error(await readWorkerError(res, `Worker health check returned HTTP ${res.status}`));
+    }
+    const data = (await res.json()) as {
+      ok?: boolean;
+      service?: string;
+      storage?: string;
+    };
     if (!data?.ok) {
       throw new Error('Unexpected response from Cloudflare Worker.');
     }
+    if (data.storage === 'unconfigured') {
+      throw new Error(
+        'Worker is reachable, but has no storage binding yet. Bind COLLAB_ROOMS (via wrangler deploy) or bind a KV Namespace named COLLAB_KV in Cloudflare Dashboard.'
+      );
+    }
+    const storage =
+      data.storage === 'durable-object' || data.storage === 'kv'
+        ? data.storage
+        : 'unknown';
+    return { storage };
   } finally {
     window.clearTimeout(timeout);
   }
@@ -95,18 +142,30 @@ export async function fetchEncryptedSnapshot(opts: {
   keyB64: string;
 }): Promise<InitialRoomSnapshot> {
   const base = normalizeWorkerUrl(opts.workerUrl);
+  const endpoint = `${base}/room/${encodeURIComponent(opts.roomId)}`;
   const key = await importCollabKey(opts.keyB64);
 
-  const res = await fetch(`${base}/room/${encodeURIComponent(opts.roomId)}`, {
-    method: 'GET',
-    cache: 'no-store',
-  });
+  const controller = new AbortController();
+  const timeout = window.setTimeout(() => controller.abort(), 15_000);
+  let res: Response;
+  try {
+    res = await fetch(endpoint, {
+      method: 'GET',
+      mode: 'cors',
+      cache: 'no-store',
+      signal: controller.signal,
+    });
+  } catch (err) {
+    throw new Error(formatFetchFailure(err, 'Room fetch', endpoint));
+  } finally {
+    window.clearTimeout(timeout);
+  }
 
   if (res.status === 404) {
     throw new Error('Shared document not found on this Worker (or expired).');
   }
   if (!res.ok) {
-    throw new Error(`Failed to fetch encrypted document (HTTP ${res.status}).`);
+    throw new Error(await readWorkerError(res, 'Failed to fetch encrypted document'));
   }
 
   const data = (await res.json()) as {
@@ -149,6 +208,7 @@ export async function uploadEncryptedSnapshot(opts: {
   content: string;
 }): Promise<{ version: number; updatedAt: number }> {
   const base = normalizeWorkerUrl(opts.workerUrl);
+  const endpoint = `${base}/room/${encodeURIComponent(opts.roomId)}`;
   const key = await importCollabKey(opts.keyB64);
   const envelope = await encryptJsonEnvelope<DecryptedDocPayload>(key, opts.roomId, {
     type: 'doc',
@@ -157,18 +217,43 @@ export async function uploadEncryptedSnapshot(opts: {
     updatedAt: Date.now(),
   });
 
-  const res = await fetch(`${base}/room/${encodeURIComponent(opts.roomId)}`, {
-    method: 'PUT',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      senderId: opts.senderId,
-      iv: envelope.iv,
-      ciphertext: envelope.ciphertext,
-    }),
+  const payloadJson = JSON.stringify({
+    senderId: opts.senderId,
+    iv: envelope.iv,
+    ciphertext: envelope.ciphertext,
   });
 
+  const sendUpload = async (method: 'POST' | 'PUT', contentType: string): Promise<Response> => {
+    const controller = new AbortController();
+    const timeout = window.setTimeout(() => controller.abort(), 15_000);
+    try {
+      return await fetch(endpoint, {
+        method,
+        mode: 'cors',
+        cache: 'no-store',
+        headers: { 'Content-Type': contentType },
+        body: payloadJson,
+        signal: controller.signal,
+      });
+    } finally {
+      window.clearTimeout(timeout);
+    }
+  };
+
+  let res: Response;
+  try {
+    // Use POST with text/plain first (CORS simple request — avoids preflight & WAF PUT blocks).
+    // Automatically fall back to PUT if targeting an older deployed Worker that only handles PUT.
+    res = await sendUpload('POST', 'text/plain;charset=UTF-8');
+    if (res.status === 405) {
+      res = await sendUpload('PUT', 'application/json');
+    }
+  } catch (err) {
+    throw new Error(formatFetchFailure(err, 'Encrypted upload', endpoint));
+  }
+
   if (!res.ok) {
-    throw new Error(`Failed to upload encrypted snapshot (HTTP ${res.status}).`);
+    throw new Error(await readWorkerError(res, 'Failed to upload encrypted snapshot'));
   }
 
   const data = (await res.json()) as { version?: number; updatedAt?: number };
@@ -300,10 +385,14 @@ export class CollabSessionClient {
 
   private cryptoKey: CryptoKey | null = null;
   private ws: WebSocket | null = null;
+  private transportMode: 'ws' | 'poll' = 'ws';
+  private wsOpenedOnce = false;
   private disposed = false;
   private reconnectAttempt = 0;
   private reconnectTimer: number | null = null;
   private pingTimer: number | null = null;
+  private pollTimer: number | null = null;
+  private pollInFlight = false;
   private sendDebounceTimer: number | null = null;
   private lastPresenceSentAt = 0;
   private clientSeq = 0;
@@ -349,12 +438,29 @@ export class CollabSessionClient {
 
     if (this.disposed) return;
 
+    try {
+      const health = await testWorkerHealth(this.workerUrl);
+      if (this.disposed) return;
+      if (health.storage === 'kv') {
+        this.startPollingMode();
+        return;
+      }
+    } catch {
+      // Proceed to WebSocket attempt if health check briefly failed
+    }
+
+    if (this.disposed) return;
+
+    this.transportMode = 'ws';
     const wsUrl = toWorkerWebSocketUrl(this.workerUrl, this.roomId, this.clientId);
     const socket = new WebSocket(wsUrl);
     this.ws = socket;
+    let openedThisAttempt = false;
 
     socket.onopen = () => {
       if (this.disposed || this.ws !== socket) return;
+      openedThisAttempt = true;
+      this.wsOpenedOnce = true;
       this.reconnectAttempt = 0;
       this.callbacks.onStatusChange('connected');
       this.startHeartbeat();
@@ -373,7 +479,7 @@ export class CollabSessionClient {
     };
 
     socket.onerror = () => {
-      // Close event handles reconnect cleanly
+      // Close event handles reconnect/fallback cleanly
     };
 
     socket.onclose = () => {
@@ -382,8 +488,78 @@ export class CollabSessionClient {
       }
       this.stopHeartbeat();
       if (this.disposed) return;
+      if (!openedThisAttempt && !this.wsOpenedOnce) {
+        this.startPollingMode();
+        return;
+      }
       this.scheduleReconnect();
     };
+  }
+
+  private startPollingMode() {
+    if (this.disposed) return;
+    this.transportMode = 'poll';
+    this.stopPolling();
+    this.callbacks.onStatusChange('connected');
+
+    if (this.pendingOutbound) {
+      const toSend = this.pendingOutbound;
+      this.pendingOutbound = null;
+      void this.transmitUpdate(toSend.name, toSend.content);
+    }
+
+    this.pollTimer = window.setInterval(() => {
+      void this.pollRemoteSnapshot();
+    }, 1800);
+  }
+
+  private stopPolling() {
+    if (this.pollTimer !== null) {
+      window.clearInterval(this.pollTimer);
+      this.pollTimer = null;
+    }
+  }
+
+  private async pollRemoteSnapshot() {
+    if (this.disposed || this.pollInFlight || !this.cryptoKey) return;
+    this.pollInFlight = true;
+    try {
+      const res = await fetch(
+        `${this.workerUrl}/room/${encodeURIComponent(this.roomId)}?sinceVersion=${this.latestKnownVersion}`,
+        { method: 'GET', cache: 'no-store' }
+      );
+      if (!res.ok || this.disposed) return;
+      const data = (await res.json()) as {
+        unchanged?: boolean;
+        version?: number;
+        doc?: (EncryptedEnvelope & { version?: number; senderId?: string }) | null;
+      };
+      if (data.unchanged || !data.doc?.iv || !data.doc?.ciphertext) return;
+
+      const incomingVersion =
+        typeof data.version === 'number' ? data.version : data.doc.version || 0;
+      if (data.doc.senderId === this.clientId) {
+        this.latestKnownVersion = Math.max(this.latestKnownVersion, incomingVersion);
+        return;
+      }
+      if (incomingVersion > 0 && incomingVersion <= this.latestKnownVersion) {
+        return;
+      }
+
+      const decrypted = await decryptJsonEnvelope<DecryptedDocPayload>(
+        this.cryptoKey,
+        this.roomId,
+        { iv: data.doc.iv, ciphertext: data.doc.ciphertext }
+      );
+      if (decrypted?.type === 'doc' && typeof decrypted.content === 'string') {
+        this.latestKnownVersion = Math.max(this.latestKnownVersion, incomingVersion);
+        this.callbacks.onRemoteDocument(decrypted, incomingVersion);
+      }
+    } catch {
+      // ignore transient poll errors
+    } finally {
+      this.pollInFlight = false;
+    }
   }
 
   private startHeartbeat() {
@@ -564,6 +740,23 @@ export class CollabSessionClient {
     }
     if (this.disposed) return;
 
+    if (this.transportMode === 'poll') {
+      try {
+        const res = await uploadEncryptedSnapshot({
+          workerUrl: this.workerUrl,
+          roomId: this.roomId,
+          keyB64: this.keyB64,
+          senderId: this.clientId,
+          name,
+          content,
+        });
+        this.latestKnownVersion = Math.max(this.latestKnownVersion, res.version);
+      } catch {
+        this.pendingOutbound = { name, content };
+      }
+      return;
+    }
+
     if (!this.ws || this.ws.readyState !== WebSocket.OPEN) {
       this.pendingOutbound = { name, content };
       return;
@@ -636,6 +829,7 @@ export class CollabSessionClient {
   public dispose() {
     this.disposed = true;
     this.stopHeartbeat();
+    this.stopPolling();
     if (this.reconnectTimer !== null) {
       window.clearTimeout(this.reconnectTimer);
       this.reconnectTimer = null;

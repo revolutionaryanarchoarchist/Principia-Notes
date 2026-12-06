@@ -5,7 +5,7 @@ const MAX_PAYLOAD_BYTES = 4 * 1024 * 1024; // 4 MB ciphertext limit
 
 const CORS_HEADERS = {
   "Access-Control-Allow-Origin": "*",
-  "Access-Control-Allow-Methods": "GET, PUT, OPTIONS",
+  "Access-Control-Allow-Methods": "GET, POST, PUT, OPTIONS",
   "Access-Control-Allow-Headers": "Content-Type",
   "Access-Control-Max-Age": "86400",
 };
@@ -19,6 +19,29 @@ function jsonResponse(body, status = 200) {
       ...CORS_HEADERS,
     },
   });
+}
+
+function validateEncryptedBody(rawText) {
+  if (rawText.length > MAX_PAYLOAD_BYTES) {
+    return { error: "Encrypted document exceeds 4 MB limit", status: 413 };
+  }
+  let body;
+  try {
+    body = JSON.parse(rawText);
+  } catch {
+    return { error: "Invalid JSON payload", status: 400 };
+  }
+  if (
+    !body ||
+    typeof body.iv !== "string" ||
+    typeof body.ciphertext !== "string" ||
+    body.iv.length < 12 ||
+    body.iv.length > 128 ||
+    body.ciphertext.length === 0
+  ) {
+    return { error: "Malformed encrypted envelope", status: 400 };
+  }
+  return { body };
 }
 
 export class CollabRoom extends DurableObject {
@@ -93,66 +116,66 @@ export class CollabRoom extends DurableObject {
       });
     }
 
-    // Encrypted snapshot fetch
-    if (request.method === "GET") {
-      const doc = await this.loadDoc();
-      if (!doc) {
-        return jsonResponse({ error: "Room not found or empty" }, 404);
+    try {
+      // Encrypted snapshot fetch
+      if (request.method === "GET") {
+        const doc = await this.loadDoc();
+        if (!doc) {
+          return jsonResponse({ error: "Room not found or empty" }, 404);
+        }
+        const sinceVersion = Number(url.searchParams.get("sinceVersion") || "0");
+        if (sinceVersion > 0 && doc.version <= sinceVersion) {
+          return jsonResponse({
+            roomId,
+            version: doc.version,
+            unchanged: true,
+            peerCount: this.ctx.getWebSockets().length,
+          });
+        }
+        return jsonResponse({
+          roomId,
+          version: doc.version,
+          doc,
+          peerCount: this.ctx.getWebSockets().length,
+        });
       }
-      return jsonResponse({
-        roomId,
-        version: doc.version,
-        doc,
-        peerCount: this.ctx.getWebSockets().length,
-      });
+
+      // Encrypted snapshot upload (accepts both POST and PUT)
+      if (request.method === "POST" || request.method === "PUT") {
+        const rawText = await request.text();
+        const validated = validateEncryptedBody(rawText);
+        if (validated.error) {
+          return jsonResponse({ error: validated.error }, validated.status);
+        }
+        const body = validated.body;
+
+        const prev = await this.loadDoc();
+        const nextVersion = (prev?.version || 0) + 1;
+        const nextDoc = {
+          version: nextVersion,
+          senderId: typeof body.senderId === "string" ? body.senderId.slice(0, 64) : "anon",
+          iv: body.iv,
+          ciphertext: body.ciphertext,
+          updatedAt: Date.now(),
+        };
+
+        await this.saveDoc(nextDoc);
+        this.broadcast({ type: "doc:update", ...nextDoc });
+
+        return jsonResponse({
+          ok: true,
+          version: nextDoc.version,
+          updatedAt: nextDoc.updatedAt,
+        });
+      }
+
+      return jsonResponse({ error: "Method not allowed" }, 405);
+    } catch (err) {
+      return jsonResponse(
+        { error: err instanceof Error ? err.message : "Durable Object storage error" },
+        500
+      );
     }
-
-    // Encrypted snapshot upload
-    if (request.method === "PUT") {
-      const rawText = await request.text();
-      if (rawText.length > MAX_PAYLOAD_BYTES) {
-        return jsonResponse({ error: "Encrypted document exceeds 4 MB limit" }, 413);
-      }
-
-      let body;
-      try {
-        body = JSON.parse(rawText);
-      } catch {
-        return jsonResponse({ error: "Invalid JSON payload" }, 400);
-      }
-
-      if (
-        !body ||
-        typeof body.iv !== "string" ||
-        typeof body.ciphertext !== "string" ||
-        body.iv.length < 12 ||
-        body.iv.length > 128 ||
-        body.ciphertext.length === 0
-      ) {
-        return jsonResponse({ error: "Malformed encrypted envelope" }, 400);
-      }
-
-      const prev = await this.loadDoc();
-      const nextVersion = (prev?.version || 0) + 1;
-      const nextDoc = {
-        version: nextVersion,
-        senderId: typeof body.senderId === "string" ? body.senderId.slice(0, 64) : "anon",
-        iv: body.iv,
-        ciphertext: body.ciphertext,
-        updatedAt: Date.now(),
-      };
-
-      await this.saveDoc(nextDoc);
-      this.broadcast({ type: "doc:update", ...nextDoc });
-
-      return jsonResponse({
-        ok: true,
-        version: nextDoc.version,
-        updatedAt: nextDoc.updatedAt,
-      });
-    }
-
-    return jsonResponse({ error: "Method not allowed" }, 405);
   }
 
   async webSocketMessage(ws, rawMessage) {
@@ -280,38 +303,138 @@ export class CollabRoom extends DurableObject {
   }
 }
 
+async function handleKvRoom(request, url, env, roomId, isWs) {
+  if (isWs || request.headers.get("Upgrade")?.toLowerCase() === "websocket") {
+    return jsonResponse(
+      { error: "WebSockets require COLLAB_ROOMS Durable Object; using HTTP sync", code: "KV_NO_WS" },
+      426
+    );
+  }
+
+  const kvKey = `room:${roomId}`;
+
+  if (request.method === "GET") {
+    const doc = await env.COLLAB_KV.get(kvKey, "json");
+    if (!doc) {
+      return jsonResponse({ error: "Room not found or empty" }, 404);
+    }
+    const sinceVersion = Number(url.searchParams.get("sinceVersion") || "0");
+    if (sinceVersion > 0 && doc.version <= sinceVersion) {
+      return jsonResponse({
+        roomId,
+        version: doc.version,
+        unchanged: true,
+        peerCount: 1,
+      });
+    }
+    return jsonResponse({
+      roomId,
+      version: doc.version,
+      doc,
+      peerCount: 1,
+    });
+  }
+
+  if (request.method === "POST" || request.method === "PUT") {
+    const rawText = await request.text();
+    const validated = validateEncryptedBody(rawText);
+    if (validated.error) {
+      return jsonResponse({ error: validated.error }, validated.status);
+    }
+    const body = validated.body;
+
+    const prev = await env.COLLAB_KV.get(kvKey, "json");
+    const nextVersion = (prev?.version || 0) + 1;
+    const nextDoc = {
+      version: nextVersion,
+      senderId: typeof body.senderId === "string" ? body.senderId.slice(0, 64) : "anon",
+      iv: body.iv,
+      ciphertext: body.ciphertext,
+      updatedAt: Date.now(),
+    };
+
+    await env.COLLAB_KV.put(kvKey, JSON.stringify(nextDoc));
+
+    return jsonResponse({
+      ok: true,
+      version: nextDoc.version,
+      updatedAt: nextDoc.updatedAt,
+    });
+  }
+
+  return jsonResponse({ error: "Method not allowed" }, 405);
+}
+
 export default {
   async fetch(request, env) {
     if (request.method === "OPTIONS") {
       return new Response(null, { status: 204, headers: CORS_HEADERS });
     }
 
-    const url = new URL(request.url);
-    const path = url.pathname.replace(/\/+$/, "") || "/";
+    try {
+      const url = new URL(request.url);
+      const path = url.pathname.replace(/\/+$/, "") || "/";
+      const storageMode = env?.COLLAB_ROOMS
+        ? "durable-object"
+        : env?.COLLAB_KV
+          ? "kv"
+          : "unconfigured";
 
-    if (path === "/" || path === "/health") {
-      return jsonResponse({
-        ok: true,
-        service: "principia-collab-worker",
-        e2ee: true,
-      });
+      if (path === "/" || path === "/health") {
+        return jsonResponse({
+          ok: true,
+          service: "principia-collab-worker",
+          e2ee: true,
+          storage: storageMode,
+        });
+      }
+
+      const match = path.match(/^\/room\/([A-Za-z0-9_-]{12,64})(?:\/(ws))?$/);
+      if (!match) {
+        return jsonResponse({ error: "Unknown route" }, 404);
+      }
+
+      const roomId = match[1];
+      const isWs = Boolean(match[2]);
+      if (!ROOM_ID_RE.test(roomId)) {
+        return jsonResponse({ error: "Invalid room id" }, 400);
+      }
+
+      if (env?.COLLAB_ROOMS) {
+        const id = env.COLLAB_ROOMS.idFromName(roomId);
+        const stub = env.COLLAB_ROOMS.get(id);
+        const forwardUrl = new URL(request.url);
+        forwardUrl.searchParams.set("roomId", roomId);
+
+        if (request.headers.get("Upgrade")?.toLowerCase() === "websocket") {
+          return await stub.fetch(forwardUrl.toString(), request);
+        }
+
+        const hasBody = request.method !== "GET" && request.method !== "HEAD";
+        const bodyBuffer = hasBody ? await request.arrayBuffer() : undefined;
+        return await stub.fetch(forwardUrl.toString(), {
+          method: request.method,
+          headers: request.headers,
+          body: bodyBuffer,
+        });
+      }
+
+      if (env?.COLLAB_KV) {
+        return await handleKvRoom(request, url, env, roomId, isWs);
+      }
+
+      return jsonResponse(
+        {
+          error:
+            "Worker has no storage binding configured. Bind COLLAB_ROOMS (Durable Object via wrangler deploy) or bind a KV Namespace named COLLAB_KV.",
+        },
+        503
+      );
+    } catch (err) {
+      return jsonResponse(
+        { error: err instanceof Error ? err.message : "Worker internal error" },
+        500
+      );
     }
-
-    const match = path.match(/^\/room\/([A-Za-z0-9_-]{12,64})(?:\/(ws))?$/);
-    if (!match) {
-      return jsonResponse({ error: "Unknown route" }, 404);
-    }
-
-    const roomId = match[1];
-    if (!ROOM_ID_RE.test(roomId)) {
-      return jsonResponse({ error: "Invalid room id" }, 400);
-    }
-
-    const id = env.COLLAB_ROOMS.idFromName(roomId);
-    const stub = env.COLLAB_ROOMS.get(id);
-
-    const forwardUrl = new URL(request.url);
-    forwardUrl.searchParams.set("roomId", roomId);
-    return stub.fetch(new Request(forwardUrl.toString(), request));
   },
 };

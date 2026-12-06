@@ -108,9 +108,15 @@ export const CollabModal = memo(function CollabModal({
     setBusyAction('test');
     try {
       const normalized = normalizeWorkerUrl(workerUrl);
-      await testWorkerHealth(normalized);
+      const health = await testWorkerHealth(normalized);
       setWorkerUrl(normalized);
-      setTestSuccess('Connected to Cloudflare Worker (E2EE relay ready).');
+      setTestSuccess(
+        health.storage === 'durable-object'
+          ? 'Connected to Cloudflare Worker (Durable Object + live WebSockets ready).'
+          : health.storage === 'kv'
+            ? 'Connected to Cloudflare Worker (Workers KV sync mode ready).'
+            : 'Connected to Cloudflare Worker (E2EE relay ready).'
+      );
     } catch (err) {
       setModalError(err instanceof Error ? err.message : 'Unable to reach Cloudflare Worker.');
     } finally {
