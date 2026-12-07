@@ -20,7 +20,7 @@ import {
   getCollabDiagnostics,
   testWorkerHealth,
 } from '../lib/collabClient';
-import { normalizeWorkerUrl } from '../lib/collabCrypto';
+import { extractCollabToken, isLocalWebOrigin, normalizeWorkerUrl } from '../lib/collabCrypto';
 
 export interface ActiveCollabView {
   docId: string;
@@ -78,6 +78,7 @@ export const CollabModal = memo(function CollabModal({
   const [copiedError, setCopiedError] = useState(false);
   const [testSuccess, setTestSuccess] = useState<string | null>(null);
   const [copiedLink, setCopiedLink] = useState(false);
+  const [copiedToken, setCopiedToken] = useState(false);
   const [showDeployHelp, setShowDeployHelp] = useState(false);
 
   useEffect(() => {
@@ -190,6 +191,18 @@ export const CollabModal = memo(function CollabModal({
       window.setTimeout(() => setCopiedLink(false), 1800);
     } catch {
       setModalError('Clipboard permission denied. Select and copy the link manually.');
+    }
+  };
+
+  const handleCopyInviteToken = async () => {
+    if (!activeCollab?.shareUrl) return;
+    const token = extractCollabToken(activeCollab.shareUrl);
+    try {
+      await navigator.clipboard?.writeText(token);
+      setCopiedToken(true);
+      window.setTimeout(() => setCopiedToken(false), 1800);
+    } catch {
+      setModalError('Clipboard permission denied. Select and copy the invite code manually.');
     }
   };
 
@@ -328,25 +341,33 @@ export const CollabModal = memo(function CollabModal({
                 </button>
               </div>
 
-              {isDesktopProtocol && (
-                <div className="mt-2.5">
+              <div className="mt-2.5">
+                <div className="flex items-center justify-between">
                   <label
                     htmlFor="collab-web-origin"
-                    className="block text-[11px] text-[#57534E] dark:text-[#A8A29E]"
+                    className="block text-[11px] font-medium text-[#57534E] dark:text-[#A8A29E]"
                   >
-                    Optional Web App URL (to generate browser-clickable{' '}
-                    <code className="font-latex-mono">https://</code> share links from desktop):
+                    Public Web App URL (for browser-clickable links):
                   </label>
-                  <input
-                    id="collab-web-origin"
-                    type="url"
-                    value={webShareOrigin}
-                    onChange={(e) => setWebShareOrigin(e.target.value)}
-                    placeholder="https://your-principia-web-app.example.com (optional)"
-                    className="font-latex-mono mt-1 w-full rounded border border-[#D6CEBE] bg-[#FBF9F5] px-2.5 py-1 text-[11px] text-[#1C1917] focus:border-[#1E3A8A] focus:outline-none dark:border-[#36322C] dark:bg-[#1B1916] dark:text-[#EAE6DF]"
-                  />
+                  {workerUrl && webShareOrigin !== workerUrl && (
+                    <button
+                      type="button"
+                      onClick={() => setWebShareOrigin(workerUrl)}
+                      className="text-[10px] font-medium text-[#1E3A8A] hover:underline dark:text-[#93C5FD]"
+                    >
+                      Use Worker URL
+                    </button>
+                  )}
                 </div>
-              )}
+                <input
+                  id="collab-web-origin"
+                  type="url"
+                  value={webShareOrigin}
+                  onChange={(e) => setWebShareOrigin(e.target.value)}
+                  placeholder="https://your-principia.pages.dev (or your Cloudflare Worker URL)"
+                  className="font-latex-mono mt-1 w-full rounded border border-[#D6CEBE] bg-[#FBF9F5] px-2.5 py-1 text-[11px] text-[#1C1917] focus:border-[#1E3A8A] focus:outline-none dark:border-[#36322C] dark:bg-[#1B1916] dark:text-[#EAE6DF]"
+                />
+              </div>
 
               {showDeployHelp && (
                 <div className="mt-3 rounded border border-[#D6CEBE] bg-[#FBF9F5] p-2.5 text-[11px] leading-relaxed text-[#44403C] dark:border-[#322E28] dark:bg-[#1B1916] dark:text-[#C7C1B6]">
@@ -371,7 +392,7 @@ export const CollabModal = memo(function CollabModal({
                 <strong>Open Shared Link</strong> to join a collaborator’s file.
               </p>
             ) : activeCollab ? (
-              <div className="space-y-3 rounded border border-[#1E3A8A]/30 bg-[#EFF6FF]/60 p-3.5 dark:border-[#93C5FD]/30 dark:bg-[#172030]/60">
+              <div className="space-y-3.5 rounded border border-[#1E3A8A]/30 bg-[#EFF6FF]/60 p-3.5 dark:border-[#93C5FD]/30 dark:bg-[#172030]/60">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex items-center gap-2">
                     <Radio
@@ -400,22 +421,27 @@ export const CollabModal = memo(function CollabModal({
                   </span>
                 </div>
 
-                {/* Share Link Box */}
-                <div>
-                  <label
-                    htmlFor="collab-share-link-out"
-                    className="block text-[11px] font-medium text-[#44403C] dark:text-[#C7C1B6]"
-                  >
-                    Encrypted Share Link (contains decryption key in <code className="font-latex-mono">#collab=</code>):
-                  </label>
-                  <div className="mt-1 flex gap-2">
+                {/* 1. Browser Share Link */}
+                <div className="rounded border border-[#D6CEBE]/80 bg-[#FBF9F5] p-2.5 dark:border-[#36322C] dark:bg-[#141311]">
+                  <div className="flex items-center justify-between">
+                    <label
+                      htmlFor="collab-share-link-out"
+                      className="block text-[11px] font-semibold text-[#1C1917] dark:text-[#F5F2EB]"
+                    >
+                      1. Web Browser Link (for Chrome / Safari / Firefox)
+                    </label>
+                    <span className="text-[10px] text-[#78716C] dark:text-[#A8A29E]">
+                      Clickable by anyone with a web browser
+                    </span>
+                  </div>
+                  <div className="mt-1.5 flex gap-2">
                     <input
                       id="collab-share-link-out"
                       type="text"
                       readOnly
                       value={activeCollab.shareUrl}
                       onFocus={(e) => e.currentTarget.select()}
-                      className="font-latex-mono min-w-0 flex-1 rounded border border-[#D6CEBE] bg-[#FBF9F5] px-2.5 py-1.5 text-[11px] text-[#1C1917] focus:outline-none dark:border-[#36322C] dark:bg-[#141311] dark:text-[#EAE6DF]"
+                      className="font-latex-mono min-w-0 flex-1 rounded border border-[#D6CEBE] bg-[#FFFFFF] px-2.5 py-1.5 text-[11px] text-[#1C1917] focus:outline-none dark:border-[#36322C] dark:bg-[#1B1916] dark:text-[#EAE6DF]"
                     />
                     <button
                       type="button"
@@ -430,11 +456,66 @@ export const CollabModal = memo(function CollabModal({
                       ) : (
                         <>
                           <Copy className="h-3.5 w-3.5" aria-hidden="true" />
-                          <span>Copy Link</span>
+                          <span>Copy Web Link</span>
                         </>
                       )}
                     </button>
                   </div>
+
+                  {isLocalWebOrigin(activeCollab.shareUrl) && (
+                    <div className="mt-2 rounded border border-[#B45309]/30 bg-[#FFFBEB] p-2 text-[11px] text-[#92400E] dark:border-[#FBBF24]/30 dark:bg-[#2A2010] dark:text-[#FDE68A]">
+                      <p className="font-semibold">⚠️ Notice: This link uses localhost:3000</p>
+                      <p className="mt-0.5 text-[10px] leading-relaxed">
+                        <code className="font-latex-mono font-bold">http://localhost:3000</code> only opens on this computer.
+                        To send a clickable link to outside collaborators, enter your public web app URL above (e.g. Cloudflare Pages or your Worker URL), or give them the <strong>Invite Code</strong> below.
+                      </p>
+                    </div>
+                  )}
+                </div>
+
+                {/* 2. Portable Invite Code */}
+                <div className="rounded border border-[#D6CEBE]/80 bg-[#FBF9F5] p-2.5 dark:border-[#36322C] dark:bg-[#141311]">
+                  <div className="flex items-center justify-between">
+                    <label
+                      htmlFor="collab-token-out"
+                      className="block text-[11px] font-semibold text-[#1C1917] dark:text-[#F5F2EB]"
+                    >
+                      2. Invite Code (for Principia Notes Desktop or Web App)
+                    </label>
+                    <span className="text-[10px] text-[#78716C] dark:text-[#A8A29E]">
+                      Works across all devices
+                    </span>
+                  </div>
+                  <div className="mt-1.5 flex gap-2">
+                    <input
+                      id="collab-token-out"
+                      type="text"
+                      readOnly
+                      value={extractCollabToken(activeCollab.shareUrl)}
+                      onFocus={(e) => e.currentTarget.select()}
+                      className="font-latex-mono min-w-0 flex-1 rounded border border-[#D6CEBE] bg-[#FFFFFF] px-2.5 py-1.5 text-[11px] text-[#1C1917] focus:outline-none dark:border-[#36322C] dark:bg-[#1B1916] dark:text-[#EAE6DF]"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => void handleCopyInviteToken()}
+                      className="inline-flex shrink-0 items-center gap-1.5 rounded border border-[#1E3A8A] bg-[#FFFFFF] px-3 py-1.5 text-xs font-medium text-[#1E3A8A] hover:bg-[#EFF6FF] dark:border-[#93C5FD] dark:bg-[#1B1916] dark:text-[#93C5FD] dark:hover:bg-[#172030]"
+                    >
+                      {copiedToken ? (
+                        <>
+                          <Check className="h-3.5 w-3.5" aria-hidden="true" />
+                          <span>Copied Code</span>
+                        </>
+                      ) : (
+                        <>
+                          <Copy className="h-3.5 w-3.5" aria-hidden="true" />
+                          <span>Copy Invite Code</span>
+                        </>
+                      )}
+                    </button>
+                  </div>
+                  <p className="mt-1 text-[10px] text-[#57534E] dark:text-[#A8A29E]">
+                    Your collaborator opens Principia Notes &rarr; <strong>Collab</strong> &rarr; <strong>Open Shared Link</strong> &rarr; pastes this code to sync directly with your Cloudflare Worker.
+                  </p>
                 </div>
 
                 {/* Connected Collaborators */}
@@ -521,8 +602,7 @@ export const CollabModal = memo(function CollabModal({
               Paste Encrypted Collaboration Link
             </label>
             <p className="text-[11px] text-[#57534E] dark:text-[#A8A29E]">
-              Paste a link shared by a collaborator (<code className="font-latex-mono">https://…/#collab=…</code> or{' '}
-              <code className="font-latex-mono">principia://collab#collab=…</code>). Principia Notes fetches the encrypted document from their Worker, decrypts it with the key in the link, and enables live co-editing.
+              Paste any shared browser link (<code className="font-latex-mono">https://…/#collab=…</code>), local link (<code className="font-latex-mono">http://localhost:3000/#collab=…</code>), or invite code (<code className="font-latex-mono">#collab=…</code>). Principia Notes extracts the decryption key and room ID, connects directly to the Cloudflare Worker, and enables live two-way sync.
             </p>
             <textarea
               id="collab-join-link-in"

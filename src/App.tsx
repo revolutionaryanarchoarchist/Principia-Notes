@@ -410,6 +410,18 @@ export default function DesktopApp() {
 
   useEffect(() => {
     writeStorageString(COLLAB_WEB_ORIGIN_KEY, webShareOrigin);
+    setActiveCollabView((prev) => {
+      if (!prev || !collabSessionRef.current) return prev;
+      const nextShareUrl = buildCollabShareLink({
+        appOriginOverride: webShareOrigin,
+        workerUrl: prev.workerUrl,
+        roomId: prev.roomId,
+        keyB64: collabSessionRef.current.client.keyB64,
+        docName: prev.docName,
+      });
+      collabSessionRef.current.shareUrl = nextShareUrl;
+      return { ...prev, shareUrl: nextShareUrl };
+    });
   }, [webShareOrigin]);
 
   // Cleanup compiler worker, collab socket, abort pending media loads, and revoke blob URLs on unmount

@@ -21,6 +21,58 @@ function jsonResponse(body, status = 200) {
   });
 }
 
+function htmlCollabLanding(storageMode) {
+  const html = `<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Principia Notes — Collaboration Relay</title>
+  <style>
+    body { font-family: system-ui, -apple-system, sans-serif; background: #FBF9F5; color: #1C1917; margin: 0; padding: 2.5rem 1rem; display: flex; justify-content: center; }
+    .card { max-width: 560px; width: 100%; background: #FFFFFF; border: 1px solid #D6CEBE; border-radius: 8px; padding: 2rem; box-shadow: 0 4px 14px rgba(0,0,0,0.06); }
+    h1 { font-size: 1.35rem; margin-top: 0; color: #1E3A8A; }
+    p { font-size: 0.92rem; line-height: 1.55; color: #44403C; }
+    code { font-family: monospace; background: #F2EFE9; padding: 0.15rem 0.35rem; border-radius: 4px; font-size: 0.85rem; word-break: break-all; }
+    .btn { display: inline-block; background: #1E3A8A; color: white; border: none; padding: 0.55rem 1.1rem; border-radius: 5px; font-weight: 500; font-size: 0.88rem; cursor: pointer; text-decoration: none; margin-top: 0.75rem; }
+    .btn:hover { background: #1E40AF; }
+    .box { background: #F7F4EE; border: 1px solid #E2DCCF; border-radius: 6px; padding: 1rem; margin-top: 1rem; }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <h1>Principia Notes — Encrypted Relay</h1>
+    <p>This Cloudflare Worker provides zero-knowledge AES-256-GCM relay storage for Principia Notes documents.</p>
+    <div id="collab-box" class="box" style="display:none;">
+      <strong>Encrypted Collaboration Invite</strong>
+      <p style="margin: 0.5rem 0 0;">This link contains an encrypted document invite key. To open it:</p>
+      <ol style="font-size: 0.88rem; margin: 0.5rem 0; padding-left: 1.25rem; color: #44403C;">
+        <li>Open <strong>Principia Notes</strong> on your desktop or browser.</li>
+        <li>Click <strong>Collab</strong> &rarr; <strong>Open Shared Link</strong>.</li>
+        <li>Paste this full link or click copy below.</li>
+      </ol>
+      <button class="btn" id="copy-btn" onclick="navigator.clipboard.writeText(window.location.href); this.innerText='Copied full link!';">Copy Invite Link</button>
+    </div>
+    <div id="status-box" style="margin-top: 1.25rem; font-size: 0.85rem; color: #78716C;">
+      Status: Online &middot; Mode: <code>${storageMode}</code> &middot; E2EE Active
+    </div>
+  </div>
+  <script>
+    if (window.location.hash.includes('collab=')) {
+      document.getElementById('collab-box').style.display = 'block';
+    }
+  </script>
+</body>
+</html>`;
+  return new Response(html, {
+    status: 200,
+    headers: {
+      "Content-Type": "text/html; charset=utf-8",
+      ...CORS_HEADERS,
+    },
+  });
+}
+
 function validateEncryptedBody(rawText) {
   if (rawText.length > MAX_PAYLOAD_BYTES) {
     return { error: "Encrypted document exceeds 4 MB limit", status: 413 };
@@ -380,7 +432,22 @@ export default {
           ? "kv"
           : "unconfigured";
 
+      // Serve static assets if [assets] directory is bundled (e.g. built web app)
+      if (env?.ASSETS) {
+        const isApiRoute = path.startsWith("/room/") || path === "/health";
+        if (!isApiRoute) {
+          const assetRes = await env.ASSETS.fetch(request);
+          if (assetRes.status !== 404) {
+            return assetRes;
+          }
+        }
+      }
+
       if (path === "/" || path === "/health") {
+        const accept = request.headers.get("Accept") || "";
+        if (path === "/" && accept.includes("text/html")) {
+          return htmlCollabLanding(storageMode);
+        }
         return jsonResponse({
           ok: true,
           service: "principia-collab-worker",

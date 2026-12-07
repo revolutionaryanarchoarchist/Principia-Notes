@@ -2,6 +2,9 @@ name = "principia-collab-worker"
 main = "index.js"
 compatibility_date = "2025-04-01"
 
+[assets]
+directory = "../dist"
+
 [[durable_objects.bindings]]
 name = "COLLAB_ROOMS"
 class_name = "CollabRoom"

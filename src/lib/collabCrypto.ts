@@ -170,6 +170,34 @@ export async function decryptJsonEnvelope<T>(
   return JSON.parse(decoded) as T;
 }
 
+export function isLocalWebOrigin(rawUrlOrOrigin: string): boolean {
+  if (!rawUrlOrOrigin) return true;
+  try {
+    const parsed = new URL(rawUrlOrOrigin);
+    return (
+      parsed.hostname === 'localhost' ||
+      parsed.hostname === '127.0.0.1' ||
+      parsed.hostname === 'tauri.localhost' ||
+      parsed.protocol === 'tauri:' ||
+      parsed.protocol === 'file:'
+    );
+  } catch {
+    return true;
+  }
+}
+
+export function extractCollabToken(shareUrl: string): string {
+  const hashIdx = shareUrl.indexOf('#collab=');
+  if (hashIdx !== -1) {
+    return shareUrl.slice(hashIdx);
+  }
+  const collabIdx = shareUrl.indexOf('collab=');
+  if (collabIdx !== -1) {
+    return `#${shareUrl.slice(collabIdx)}`;
+  }
+  return shareUrl;
+}
+
 export function buildCollabShareLink(opts: {
   appOriginOverride?: string;
   workerUrl: string;
