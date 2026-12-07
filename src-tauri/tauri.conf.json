@@ -50,7 +50,7 @@
     "longDescription": "Principia Notes is a Linux desktop workspace for authoring, reading, and printing Markdown monographs with KaTeX mathematical typesetting.",
     "linux": {
       "appimage": {
-        "bundleMediaFramework": true
+        "bundleMediaFramework": false
       },
       "deb": {
         "depends": [
