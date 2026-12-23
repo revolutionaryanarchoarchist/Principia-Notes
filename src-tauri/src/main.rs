@@ -27,23 +27,36 @@ fn configure_linux_webkit_env() {
         }
     }
 
-    // When running in an AppImage without bundled GStreamer plugins, expose host plugin directories
-    if std::env::var_os("APPDIR").is_some()
-        && std::env::var_os("GST_PLUGIN_SYSTEM_PATH_1_0").is_none()
-    {
-        const PLUGIN_DIRS: &[&str] = &[
-            "/usr/lib/x86_64-linux-gnu/gstreamer-1.0",
-            "/usr/lib/aarch64-linux-gnu/gstreamer-1.0",
-            "/usr/lib64/gstreamer-1.0",
-            "/usr/lib/gstreamer-1.0",
-        ];
-        let existing: Vec<&str> = PLUGIN_DIRS
-            .iter()
-            .copied()
-            .filter(|p| Path::new(p).is_dir())
+    // Ensure host GStreamer plugin directories are discoverable (even inside AppImage, Snap terminals, or custom prefixes)
+    const PLUGIN_DIRS: &[&str] = &[
+        "/usr/lib/x86_64-linux-gnu/gstreamer-1.0",
+        "/usr/lib/aarch64-linux-gnu/gstreamer-1.0",
+        "/usr/lib64/gstreamer-1.0",
+        "/usr/lib/gstreamer-1.0",
+        "/usr/local/lib/x86_64-linux-gnu/gstreamer-1.0",
+        "/usr/local/lib/gstreamer-1.0",
+    ];
+    let existing_dirs: Vec<&str> = PLUGIN_DIRS
+        .iter()
+        .copied()
+        .filter(|p| Path::new(p).is_dir())
+        .collect();
+    if !existing_dirs.is_empty() {
+        let current = std::env::var("GST_PLUGIN_SYSTEM_PATH_1_0").unwrap_or_default();
+        let mut parts: Vec<String> = current
+            .split(':')
+            .filter(|s| !s.is_empty())
+            .map(|s| s.to_string())
             .collect();
-        if !existing.is_empty() {
-            std::env::set_var("GST_PLUGIN_SYSTEM_PATH_1_0", existing.join(":"));
+        let mut changed = false;
+        for dir in existing_dirs {
+            if !parts.iter().any(|p| p == dir) {
+                parts.push(dir.to_string());
+                changed = true;
+            }
+        }
+        if changed && !parts.is_empty() {
+            std::env::set_var("GST_PLUGIN_SYSTEM_PATH_1_0", parts.join(":"));
         }
     }
 }
