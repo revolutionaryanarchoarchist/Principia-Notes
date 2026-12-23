@@ -590,15 +590,18 @@ export default function DesktopApp() {
         ? Math.min(99, Math.round(8 + ratio * 91))
         : Math.min(95, Math.round(8 + ratio * 87));
 
-      setLoadingDoc((prev) =>
-        prev
-          ? {
-              ...prev,
-              stage,
-              percent: Math.max(prev.percent, targetPercent),
-            }
-          : null
-      );
+      setLoadingDoc((prev) => {
+        if (!prev) return null;
+        const nextPercent = Math.max(prev.percent, targetPercent);
+        if (prev.stage === stage && prev.percent === nextPercent) {
+          return prev;
+        }
+        return {
+          ...prev,
+          stage,
+          percent: nextPercent,
+        };
+      });
     }, 100);
 
     return () => {
@@ -634,7 +637,7 @@ export default function DesktopApp() {
     }
 
     const len = activeDoc.content.length;
-    const delayMs = docSwitched || !editorOpen ? 0 : len > 150_000 ? 380 : len > 30_000 ? 200 : 80;
+    const delayMs = docSwitched ? 0 : len > 150_000 ? 380 : len > 30_000 ? 200 : 80;
     const fallbackSlug = activeDoc.name.replace(/\.[^.]+$/, '');
     const rawContent = activeDoc.content;
     let cancelled = false;
@@ -666,7 +669,7 @@ export default function DesktopApp() {
       cancelled = true;
       window.clearTimeout(timerId);
     };
-  }, [activeDoc?.id, activeDoc?.content, activeDoc?.name, activeMediaMap, cancelDocumentLoading, editorOpen]);
+  }, [activeDoc?.id, activeDoc?.content, activeDoc?.name, activeMediaMap, cancelDocumentLoading]);
 
   useEffect(() => {
     if (!activeDocId) return;

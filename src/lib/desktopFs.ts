@@ -1,8 +1,11 @@
 import { isTauri } from '@tauri-apps/api/core';
 import { documentDir } from '@tauri-apps/api/path';
 import { open as tauriOpenDialog, save as tauriSaveDialog } from '@tauri-apps/plugin-dialog';
-import { mkdir, readFile, readTextFile, writeFile, writeTextFile } from '@tauri-apps/plugin-fs';
+import { mkdir, readFile, readTextFile, stat, writeFile, writeTextFile } from '@tauri-apps/plugin-fs';
 import { MediaPreviewMap } from './latexMarkdown';
+
+const MAX_DOCUMENT_BYTES = 15 * 1024 * 1024;
+const MAX_MEDIA_PREVIEW_BYTES = 16 * 1024 * 1024;
 
 export interface OpenedDiskFile {
   name: string;
@@ -105,6 +108,8 @@ export async function resolveTauriMediaForFile(
       if (signal?.aborted) return;
       const absPath = joinPath(dir, rel);
       try {
+        const info = await stat(absPath);
+        if (signal?.aborted || info.size > MAX_MEDIA_PREVIEW_BYTES) return;
         const bytes = await readFile(absPath);
         if (signal?.aborted) return;
         const ext = rel.split('.').pop()?.toLowerCase() || '';
@@ -134,6 +139,13 @@ export async function resolveTauriMediaForFile(
 }
 
 export async function openPathInTauri(filePath: string): Promise<OpenedDiskFile> {
+  const info = await stat(filePath);
+  if (info.size > MAX_DOCUMENT_BYTES) {
+    const mb = (info.size / (1024 * 1024)).toFixed(1);
+    throw new Error(
+      `File "${getFileName(filePath)}" is ${mb} MB, which exceeds the 15 MB desktop editor limit.`
+    );
+  }
   const content = await readTextFile(filePath);
   return {
     name: getFileName(filePath),

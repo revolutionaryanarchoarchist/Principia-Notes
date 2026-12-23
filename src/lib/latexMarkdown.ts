@@ -86,9 +86,10 @@ const KATEX_MACROS: Record<string, string> = {
   '\\dv': '\\frac{\\mathrm{d} #1}{\\mathrm{d} #2}',
 };
 
-const MAX_KATEX_CACHE = 2000;
-const MAX_SANITIZE_CACHE = 1500;
+const MAX_KATEX_CACHE = 800;
+const MAX_SANITIZE_CACHE = 600;
 const MAX_MATH_EXPR_LEN = 20000;
+const MAX_INLINE_MATH_SCAN_LEN = 2000;
 const TOKENS_PER_BLOCK = 24;
 const MIN_TOKENS_BEFORE_HEADING_SPLIT = 10;
 
@@ -601,7 +602,8 @@ function extractMathLinear(
         afterOpen !== 36
       ) {
         const lineEnd = input.indexOf('\n', i + 1);
-        const limit = lineEnd === -1 ? len : lineEnd;
+        const rawLimit = lineEnd === -1 ? len : lineEnd;
+        const limit = Math.min(rawLimit, i + 1 + MAX_INLINE_MATH_SCAN_LEN);
         let j = i + 1;
         let closeIdx = -1;
         while (j < limit) {

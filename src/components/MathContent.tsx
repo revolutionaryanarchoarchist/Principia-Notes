@@ -72,11 +72,19 @@ export const MathContent = memo(function MathContent({
     start: 0,
     end: 30,
   });
+  const [layoutVersion, setLayoutVersion] = useState(0);
 
-  // Prune stale height entries when blocks change significantly
+  const blockListRef = useRef(blockList);
+  blockListRef.current = blockList;
+  const shouldVirtualizeRef = useRef(shouldVirtualize);
+  shouldVirtualizeRef.current = shouldVirtualize;
+  const offsetsRef = useRef<Float64Array>(new Float64Array(blockList.length + 1));
+
+  // Prune stale height entries when blocks change
   useEffect(() => {
     if (blockList.length === 0) {
       heightsRef.current.clear();
+      offsetsRef.current = new Float64Array(1);
       return;
     }
     const validKeys = new Set<string>();
@@ -90,18 +98,24 @@ export const MathContent = memo(function MathContent({
     }
   }, [blockList]);
 
-  // Precompute prefix offsets for O(log N) visible range binary search
+  // Precompute prefix offsets only when blockList or measured heights actually change (NOT on windowRange change)
   const offsets = useMemo(() => {
     const arr = new Float64Array(blockList.length + 1);
     for (let i = 0; i < blockList.length; i++) {
       const h = heightsRef.current.get(blockList[i].key) ?? DEFAULT_BLOCK_HEIGHT;
       arr[i + 1] = arr[i] + h;
     }
+    offsetsRef.current = arr;
     return arr;
-  }, [blockList, windowRange]);
+  }, [blockList, layoutVersion]);
 
   const computeVisibleRange = useCallback(() => {
-    if (!shouldVirtualize || !containerRef.current) return;
+    if (!shouldVirtualizeRef.current || !containerRef.current) return;
+
+    const currentBlocks = blockListRef.current;
+    const currentOffsets = offsetsRef.current;
+    const n = currentBlocks.length;
+    if (n === 0 || currentOffsets.length < n + 1) return;
 
     const scroller = scrollContainerRef?.current ?? null;
     const useContainer = isElementScrollable(scroller);
@@ -121,14 +135,13 @@ export const MathContent = memo(function MathContent({
 
     const targetTop = Math.max(0, viewTopInContainer - OVERSCAN_TOP_PX);
     const targetBottom = Math.max(0, viewBottomInContainer + OVERSCAN_BOTTOM_PX);
-    const n = blockList.length;
 
     // Binary search for start index
     let lo = 0;
     let hi = n - 1;
     while (lo < hi) {
       const mid = (lo + hi) >>> 1;
-      if (offsets[mid + 1] < targetTop) {
+      if (currentOffsets[mid + 1] < targetTop) {
         lo = mid + 1;
       } else {
         hi = mid;
@@ -141,7 +154,7 @@ export const MathContent = memo(function MathContent({
     hi = n;
     while (lo < hi) {
       const mid = (lo + hi) >>> 1;
-      if (offsets[mid] <= targetBottom) {
+      if (currentOffsets[mid] <= targetBottom) {
         lo = mid + 1;
       } else {
         hi = mid;
@@ -152,9 +165,12 @@ export const MathContent = memo(function MathContent({
     setWindowRange((prev) =>
       prev.start === start && prev.end === end ? prev : { start, end }
     );
-  }, [blockList.length, offsets, scrollContainerRef, shouldVirtualize]);
+  }, [scrollContainerRef]);
 
-  // Single ResizeObserver tracking mounted block heights
+  const computeVisibleRangeRef = useRef(computeVisibleRange);
+  computeVisibleRangeRef.current = computeVisibleRange;
+
+  // Single persistent ResizeObserver tracking mounted block heights without teardown churn
   useEffect(() => {
     if (!shouldVirtualize || typeof ResizeObserver === 'undefined') return;
     const observer = new ResizeObserver((entries) => {
@@ -163,7 +179,8 @@ export const MathContent = memo(function MathContent({
         const key = nodeKeyMapRef.current.get(entry.target);
         if (!key) continue;
         const h = entry.borderBoxSize?.[0]?.blockSize ?? entry.contentRect.height;
-        if (h > 0 && Math.abs((heightsRef.current.get(key) ?? 0) - h) > 2) {
+        const prev = heightsRef.current.get(key) ?? 0;
+        if (h > 0 && Math.abs(prev - h) > 4) {
           heightsRef.current.set(key, h);
           changed = true;
         }
@@ -171,7 +188,8 @@ export const MathContent = memo(function MathContent({
       if (changed && rafMeasureRef.current === null) {
         rafMeasureRef.current = window.requestAnimationFrame(() => {
           rafMeasureRef.current = null;
-          computeVisibleRange();
+          setLayoutVersion((v) => v + 1);
+          computeVisibleRangeRef.current();
         });
       }
     });
@@ -184,7 +202,7 @@ export const MathContent = memo(function MathContent({
         rafMeasureRef.current = null;
       }
     };
-  }, [shouldVirtualize, computeVisibleRange]);
+  }, [shouldVirtualize]);
 
   const registerNode = useCallback((key: string, el: HTMLDivElement | null) => {
     const obs = resizeObserverRef.current;
@@ -197,17 +215,22 @@ export const MathContent = memo(function MathContent({
     obs?.observe(el);
   }, []);
 
-  // Passive rAF-throttled scroll listener
+  // Recompute visible range when block list or measured heights change
   useEffect(() => {
     if (!shouldVirtualize) return;
-    computeVisibleRange();
+    computeVisibleRangeRef.current();
+  }, [shouldVirtualize, blockList.length, layoutVersion]);
+
+  // Passive rAF-throttled scroll listener mounted once while virtualized
+  useEffect(() => {
+    if (!shouldVirtualize) return;
 
     let scrollRaf: number | null = null;
     const onScrollOrResize = () => {
       if (scrollRaf !== null) return;
       scrollRaf = window.requestAnimationFrame(() => {
         scrollRaf = null;
-        computeVisibleRange();
+        computeVisibleRangeRef.current();
       });
     };
 
@@ -224,7 +247,7 @@ export const MathContent = memo(function MathContent({
         window.cancelAnimationFrame(scrollRaf);
       }
     };
-  }, [shouldVirtualize, scrollContainerRef, computeVisibleRange]);
+  }, [shouldVirtualize, scrollContainerRef]);
 
   // Scroll to any anchor ID (including unmounted offscreen virtualized blocks)
   const scrollToAnchorId = useCallback(
